@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { apiUrl } from '../../api';
 import { Check, Copy, Download, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
@@ -30,7 +31,7 @@ export default function VendorQrTablesPage() {
     Promise.all(
       tables.map(async (t) => {
         const target = `${window.location.origin}/r/${vendor.slug}?table=${encodeURIComponent(t.number)}&mode=dine_in`;
-        const res = await fetch(`/api/qr/generate?url=${encodeURIComponent(target)}`);
+        const res = await fetch(apiUrl(`/api/qr/generate?url=${encodeURIComponent(target)}`));
         const d = await res.json();
         return [t.id, d.dataUrl as string] as const;
       })

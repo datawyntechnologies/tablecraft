@@ -10,6 +10,7 @@ interface ClientMeta {
 
 const clients = new Set<ClientMeta>();
 const roomClients = new Map<string, Set<ClientMeta>>();
+let heartbeat: ReturnType<typeof setInterval> | null = null;
 
 function subscribeClientToRoom(meta: ClientMeta, room: string): void {
   if (!room || meta.rooms.has(room)) return;
@@ -41,6 +42,25 @@ function removeClient(meta: ClientMeta): void {
   }
   meta.rooms.clear();
   clients.delete(meta);
+  if (clients.size === 0 && heartbeat) {
+    clearInterval(heartbeat);
+    heartbeat = null;
+  }
+}
+
+function ensureHeartbeat(): void {
+  if (heartbeat) return;
+  heartbeat = setInterval(() => {
+    for (const meta of clients) {
+      if (!meta.alive || meta.ws.readyState !== WebSocket.OPEN) {
+        removeClient(meta);
+        meta.ws.terminate();
+        continue;
+      }
+      meta.alive = false;
+      meta.ws.ping();
+    }
+  }, 30_000);
 }
 
 export function attachWebSocketServer(server: HttpServer): void {
@@ -54,6 +74,7 @@ export function attachWebSocketServer(server: HttpServer): void {
   wss.on('connection', (ws, req) => {
     const meta: ClientMeta = { ws, rooms: new Set(), alive: true };
     clients.add(meta);
+    ensureHeartbeat();
 
     try {
       const url = new URL(req.url || '/ws', 'http://localhost');
@@ -91,20 +112,6 @@ export function attachWebSocketServer(server: HttpServer): void {
     });
   });
 
-  // Periodic keepalive & zombie connection reaper
-  const heartbeat = setInterval(() => {
-    for (const meta of clients) {
-      if (!meta.alive || meta.ws.readyState !== WebSocket.OPEN) {
-        removeClient(meta);
-        meta.ws.terminate();
-        continue;
-      }
-      meta.alive = false;
-      meta.ws.ping();
-    }
-  }, 30_000);
-
-  wss.on('close', () => clearInterval(heartbeat));
 }
 
 export function broadcastEvent(event: WsEvent, targetRooms: string[]): void {

@@ -4,7 +4,6 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import QRCode from 'qrcode';
-import { createServer as createViteServer } from 'vite';
 import {
   hashPassword,
   requireAuth,
@@ -101,7 +100,7 @@ import type {
   Vendor,
 } from './src/shared/types.js';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 function isSafeImageUrl(url: string | undefined): boolean {
   if (!url) return true;
@@ -206,11 +205,65 @@ function formatStatusLabel(status: OrderStatus): string {
   }
 }
 
-async function startServer() {
-  await initStore();
+function normalizeOrigin(value: string | undefined): string {
+  return value?.trim().replace(/\/+$/, '') || '';
+}
 
-  const app = express();
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const addOrigin = (value: string | undefined) => {
+    const normalized = normalizeOrigin(value);
+    if (normalized) origins.add(normalized);
+  };
+
+  for (const envValue of [process.env.CORS_ORIGINS, process.env.CORS_ORIGIN, process.env.APP_URL, process.env.FRONTEND_URL]) {
+    for (const origin of (envValue || '').split(',')) {
+      addOrigin(origin);
+    }
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    addOrigin('http://localhost:3000');
+    addOrigin('http://localhost:4173');
+    addOrigin('http://localhost:5173');
+  }
+
+  return origins;
+}
+
+let storeInitPromise: Promise<void> | null = null;
+function ensureStoreInitialized(): Promise<void> {
+  storeInitPromise ??= initStore();
+  return storeInitPromise;
+}
+
+function configureApp(app: express.Express): void {
   app.disable('x-powered-by');
+
+  const allowedOrigins = getAllowedOrigins();
+  app.use((req, res, next) => {
+    const origin = normalizeOrigin(req.headers.origin);
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.use((_req, _res, next) => {
+    void ensureStoreInitialized().then(
+      () => next(),
+      (err) => next(err)
+    );
+  });
+
   if (process.env.NODE_ENV === 'production') {
     app.use(compression({ threshold: 512 }));
   } else {
@@ -1927,12 +1980,14 @@ async function startServer() {
     res.type('application/xml').send(xml);
   });
 
+}
+
+async function startLocalServer(app: express.Express, server: http.Server): Promise<void> {
+  await ensureStoreInitialized();
+
   // =========================================================================
   // VITE DEV / PRODUCTION STATIC HOSTING
   // =========================================================================
-  const server = http.createServer(app);
-  attachWebSocketServer(server);
-
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
@@ -1960,6 +2015,7 @@ async function startServer() {
         maxAge: '7d',
       })
     );
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1972,7 +2028,17 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start TableCraft server:', err);
-  process.exit(1);
-});
+const app = express();
+configureApp(app);
+
+const server = http.createServer(app);
+attachWebSocketServer(server);
+
+export default server;
+
+if (!process.env.VERCEL) {
+  startLocalServer(app, server).catch((err) => {
+    console.error('Failed to start TableCraft server:', err);
+    process.exit(1);
+  });
+}

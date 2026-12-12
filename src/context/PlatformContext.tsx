@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { apiUrl } from '../api';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type { PlatformSettings, PublicVendorProfile } from '../shared/types';
 
@@ -82,7 +83,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const refreshPlatform = useCallback(async () => {
     try {
-      const res = await fetch('/api/public/platform');
+      const res = await fetch(apiUrl('/api/public/platform'));
       if (res.ok) {
         const data = await res.json();
         if (data.platformSettings) setPlatform(data.platformSettings);
@@ -94,7 +95,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const refreshVendors = useCallback(async () => {
     try {
-      const res = await fetch('/api/public/vendors');
+      const res = await fetch(apiUrl('/api/public/vendors'));
       if (res.ok) {
         const data = await res.json();
         const nextList: PublicVendorProfile[] = Array.isArray(data.vendors) ? data.vendors : [];

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { apiUrl } from '../../api';
 import { ArrowRight, Check, ExternalLink, Save, Tag, Upload } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
@@ -122,7 +123,7 @@ export default function VendorSettingsPage() {
   }, [vendor]);
 
   useEffect(() => {
-    fetch('/api/public/payment-config')
+    fetch(apiUrl('/api/public/payment-config'))
       .then((r) => r.json())
       .then((data: PublicPaymentCapabilities) => setPaymentCapabilities(data))
       .catch(() => undefined);

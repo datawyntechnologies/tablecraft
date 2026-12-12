@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { apiUrl } from '../api';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -200,7 +201,7 @@ export default function PublicQrMenuPage() {
 
   const loadStorefront = useCallback(async () => {
     try {
-      const res = await fetch(`/api/public/vendors/${encodeURIComponent(vendorSlug)}`);
+      const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}`));
       const data = await res.json();
       if (!res.ok) {
         setNotFoundError(data.error || 'Restaurant not found.');
@@ -301,7 +302,7 @@ export default function PublicQrMenuPage() {
 
   useEffect(() => {
     if (!orderParam) return;
-    fetch(`/api/public/orders/${encodeURIComponent(orderParam)}`)
+    fetch(apiUrl(`/api/public/orders/${encodeURIComponent(orderParam)}`))
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.order) setTrackedOrder(d.order);
@@ -561,7 +562,7 @@ export default function PublicQrMenuPage() {
 
     try {
       if (paymentMethod === 'upi' || paymentMethod === 'card') {
-        const res = await fetch(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/payment-intent`, {
+        const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/payment-intent`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(orderPayload),
@@ -575,7 +576,7 @@ export default function PublicQrMenuPage() {
         return;
       }
 
-      const res = await fetch(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/orders`, {
+      const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/orders`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(orderPayload),

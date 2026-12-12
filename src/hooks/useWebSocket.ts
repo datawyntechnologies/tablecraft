@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { apiWebSocketUrl } from '../api';
 import type { WsEvent } from '../shared/types';
 
 type Listener = {
@@ -26,10 +27,9 @@ function ensureSocket(): void {
     return;
   }
 
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const rooms = Array.from(activeRoomCounts.keys());
   const query = rooms.map((r) => `room=${encodeURIComponent(r)}`).join('&');
-  const ws = new WebSocket(`${proto}//${window.location.host}/ws?${query}`);
+  const ws = new WebSocket(`${apiWebSocketUrl(`/ws?${query}`)}`);
   sharedSocket = ws;
 
   ws.onopen = () => {

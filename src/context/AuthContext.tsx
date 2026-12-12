@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useState } from 'react';
+import { apiUrl } from '../api';
 import type { AuthSessionUser, Vendor } from '../shared/types';
 
 interface AuthContextValue {
@@ -28,7 +29,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (token) {
         headers.set('Authorization', `Bearer ${token}`);
       }
-      const res = await fetch(url, { ...init, headers });
+      const res = await fetch(apiUrl(url), { ...init, headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
@@ -39,7 +40,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loginSuperAdmin = useCallback(async (identifier: string, password: string) => {
-    const res = await fetch('/api/auth/admin/login', {
+    const res = await fetch(apiUrl('/api/auth/admin/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifier, password }),
@@ -55,7 +56,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loginVendor = useCallback(async (identifier: string, password: string) => {
-    const res = await fetch('/api/auth/vendor/login', {
+    const res = await fetch(apiUrl('/api/auth/vendor/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifier, password }),

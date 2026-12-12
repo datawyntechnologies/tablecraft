@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { apiUrl } from '../api';
 import jsQR from 'jsqr';
 import {
   ArrowRight,
@@ -76,7 +77,7 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
       stopCamera();
       return;
     }
-    fetch('/api/public/vendors')
+    fetch(apiUrl('/api/public/vendors'))
       .then((r) => r.json())
       .then((d) => {
         const list: PublicVendorProfile[] = d.vendors || [];
@@ -94,7 +95,7 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
 
   useEffect(() => {
     if (!open || !selectedSlug) return;
-    fetch(`/api/public/vendors/${encodeURIComponent(selectedSlug)}`)
+    fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(selectedSlug)}`))
       .then((r) => r.json())
       .then((d) => {
         const tList: TableOption[] = d.tables || [];

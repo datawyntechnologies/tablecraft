@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { apiUrl } from '../api';
 import { Download, ExternalLink, Plus, QrCode, X } from 'lucide-react';
 import type { DiningTable } from '../shared/types';
 import { useAuth } from '../context/AuthContext';
@@ -43,7 +44,7 @@ export function QrModal({
       const entries = await Promise.all(
         list.map(async (t) => {
           const targetUrl = `${window.location.origin}/r/${vendorSlug}?table=${encodeURIComponent(t.number)}&mode=dine_in`;
-          const res = await fetch(`/api/qr/generate?url=${encodeURIComponent(targetUrl)}`);
+          const res = await fetch(apiUrl(`/api/qr/generate?url=${encodeURIComponent(targetUrl)}`));
           const qrData = await res.json();
           return [t.id, qrData.dataUrl as string] as const;
         })

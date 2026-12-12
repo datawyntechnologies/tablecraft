@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { apiUrl } from '../api';
 import {
   AlertCircle,
   Check,
@@ -186,7 +187,7 @@ export function PaymentGatewayModal({
     setError('');
     setVerifying(true);
     try {
-      const res = await fetch(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/payment-verify`, {
+      const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/payment-verify`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
