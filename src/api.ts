@@ -1,5 +1,5 @@
 const envApiUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '') ?? '';
-const configuredApiUrl = envApiUrl || (import.meta.env.PROD ? 'https://table-cart-backend.vercel.app' : '');
+const configuredApiUrl = envApiUrl || (import.meta.env.PROD ? 'https://table-cart-backend-omega.vercel.app' : '');
 
 export function apiUrl(path = '/'): string {
   if (/^https?:\/\//i.test(path)) return path;

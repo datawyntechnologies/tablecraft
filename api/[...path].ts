@@ -8,10 +8,4 @@ import { app } from '../server.js';
 //   polling GET /api/realtime/events automatically.
 // - MONGODB_URI, SESSION_SECRET and CORS_ORIGINS/APP_URL/FRONTEND_URL must be
 //   set in the Vercel project environment.
-export const config = {
-  api: {
-    bodyParser: false,
-  },
-};
-
 export default app;
