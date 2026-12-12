@@ -2034,7 +2034,7 @@ async function startLocalServer(app: express.Express, server: http.Server): Prom
         index: false,
       })
     );
-    app.get('/{*path}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
@@ -2069,7 +2069,11 @@ export const app = express();
 configureApp(app);
 
 const server = http.createServer(app);
-attachWebSocketServer(server);
+// WebSocket transport is only available on the persistent local/Node server;
+// on Vercel the client uses the GET /api/realtime/events polling fallback.
+if (!process.env.VERCEL) {
+  attachWebSocketServer(server);
+}
 
 export default server;
 
