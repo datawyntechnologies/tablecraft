@@ -31,6 +31,19 @@ const DB_FILE = path.join(DATA_DIR, 'tablecraft_db.json');
 
 let state: DatabaseState | null = null;
 let mongoConnected = false;
+let lastKnownRev = 0;
+let lastSyncCheck = 0;
+
+// On Vercel the function may freeze as soon as the response is sent, so the
+// debounced write-behind flush must be handed to waitUntil() to survive.
+let waitUntilFn: ((promise: Promise<unknown>) => void) | null = null;
+if (process.env.VERCEL) {
+  try {
+    waitUntilFn = (await import('@vercel/functions')).waitUntil;
+  } catch {
+    waitUntilFn = null;
+  }
+}
 
 // =========================================================================
 // O(1) IN-MEMORY INDEXES FOR 1,000+ CONCURRENT ORDERS & FAST CRM LOOKUPS
@@ -61,6 +74,7 @@ const AppStateSchema = new mongoose.Schema(
   {
     key: { type: String, unique: true, required: true },
     payload: { type: mongoose.Schema.Types.Mixed, required: true },
+    rev: { type: Number, default: 0 },
   },
   { timestamps: true }
 );
@@ -187,11 +201,13 @@ async function flushToStorage(): Promise<void> {
   const snapshot = getState();
   try {
     if (mongoConnected) {
-      await AppStateModel.updateOne(
+      const doc = await AppStateModel.findOneAndUpdate(
         { key: 'primary' },
-        { $set: { payload: snapshot } },
-        { upsert: true }
-      );
+        { $set: { payload: snapshot }, $inc: { rev: 1 } },
+        { upsert: true, new: true, select: 'rev' }
+      ).lean();
+      const remoteRev = typeof (doc as { rev?: number } | null)?.rev === 'number' ? (doc as { rev: number }).rev : lastKnownRev + 1;
+      lastKnownRev = remoteRev;
     } else {
       await fsPromises.mkdir(DATA_DIR, { recursive: true });
       const tmpFile = `${DB_FILE}.tmp`;
@@ -211,6 +227,15 @@ async function flushToStorage(): Promise<void> {
 
 export function schedulePersist(): void {
   dirty = true;
+  if (waitUntilFn) {
+    waitUntilFn(
+      (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await flushToStorage();
+      })()
+    );
+    return;
+  }
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
@@ -333,14 +358,18 @@ export async function initStore(): Promise<void> {
       const existing = await AppStateModel.findOne({ key: 'primary' }).lean();
       if (existing && (existing as { payload?: DatabaseState }).payload) {
         state = (existing as { payload: DatabaseState }).payload;
+        lastKnownRev = typeof (existing as { rev?: number }).rev === 'number' ? (existing as { rev: number }).rev : 0;
         normalizeDatabaseState(state);
         rebuildIndexes(state);
+        lastSyncCheck = Date.now();
         return;
       }
       state = createInitialSeedState();
       normalizeDatabaseState(state);
       rebuildIndexes(state);
       await AppStateModel.create({ key: 'primary', payload: state });
+      lastKnownRev = 0;
+      lastSyncCheck = Date.now();
       return;
     } catch (err) {
       console.warn('MongoDB unavailable, falling back to local JSON persistence:', (err as Error).message);
@@ -365,6 +394,37 @@ export async function initStore(): Promise<void> {
   rebuildIndexes(state);
   dirty = true;
   await flushToStorage();
+}
+
+export function isMongoConnected(): boolean {
+  return mongoConnected;
+}
+
+// Serverless instances each cache the whole state in memory. Poll Mongo for a
+// newer revision (throttled) so writes made by other instances become visible.
+const SYNC_INTERVAL_MS = 1500;
+export async function syncStoreIfStale(): Promise<void> {
+  if (!mongoConnected || !state) return;
+  const now = Date.now();
+  if (now - lastSyncCheck < SYNC_INTERVAL_MS) return;
+  lastSyncCheck = now;
+  try {
+    const meta = await AppStateModel.findOne({ key: 'primary' }).select('rev').lean();
+    const remoteRev = typeof (meta as { rev?: number } | null)?.rev === 'number' ? (meta as { rev: number }).rev : 0;
+    if (remoteRev === lastKnownRev) return;
+    const doc = await AppStateModel.findOne({ key: 'primary' }).lean();
+    const payload = (doc as { payload?: DatabaseState } | null)?.payload;
+    if (!payload) {
+      lastKnownRev = remoteRev;
+      return;
+    }
+    state = payload;
+    normalizeDatabaseState(state);
+    rebuildIndexes(state);
+    lastKnownRev = remoteRev;
+  } catch {
+    // Transient Mongo errors: keep serving the in-memory state
+  }
 }
 
 function getState(): DatabaseState {

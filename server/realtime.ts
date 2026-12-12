@@ -1,6 +1,79 @@
 import type { Server as HttpServer } from 'http';
+import mongoose from 'mongoose';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { WsEvent } from '../src/shared/types.js';
+import { isMongoConnected } from './store.js';
+
+// Vercel/serverless has no persistent WebSocket transport, so every broadcast
+// is also appended to Mongo (short TTL) and served via GET /api/realtime/events.
+const RealtimeEventSchema = new mongoose.Schema(
+  {
+    rooms: { type: [String], required: true },
+    type: { type: String, required: true },
+    vendorId: { type: String },
+    orderId: { type: String },
+    payload: { type: mongoose.Schema.Types.Mixed },
+    createdAt: { type: Date, default: Date.now, expires: 900 },
+  },
+  { timestamps: false }
+);
+
+const RealtimeEventModel =
+  mongoose.models.TableCraftRealtimeEvent ||
+  mongoose.model('TableCraftRealtimeEvent', RealtimeEventSchema);
+
+function persistBroadcastEvent(event: WsEvent, targetRooms: string[]): void {
+  if (!isMongoConnected() || targetRooms.length === 0) return;
+  RealtimeEventModel.create({
+    rooms: targetRooms,
+    type: event.type,
+    vendorId: event.vendorId,
+    orderId: event.orderId,
+    payload: event.payload,
+    createdAt: new Date(),
+  }).catch(() => {
+    // Best-effort: realtime delivery must never break the request path
+  });
+}
+
+export interface StoredRealtimeEvent {
+  type: WsEvent['type'];
+  vendorId?: string;
+  orderId?: string;
+  payload: unknown;
+  createdAt: string;
+}
+
+export async function fetchEventsSince(
+  rooms: string[],
+  since: Date,
+  until: Date
+): Promise<StoredRealtimeEvent[]> {
+  if (!isMongoConnected() || rooms.length === 0) return [];
+  const docs = await RealtimeEventModel.find({
+    rooms: { $in: rooms },
+    createdAt: { $gt: since, $lte: until },
+  })
+    .sort({ createdAt: 1 })
+    .limit(200)
+    .lean();
+  return docs.map((d) => {
+    const doc = d as {
+      type: WsEvent['type'];
+      vendorId?: string;
+      orderId?: string;
+      payload: unknown;
+      createdAt: Date;
+    };
+    return {
+      type: doc.type,
+      vendorId: doc.vendorId,
+      orderId: doc.orderId,
+      payload: doc.payload,
+      createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : String(doc.createdAt),
+    };
+  });
+}
 
 interface ClientMeta {
   ws: WebSocket;
@@ -116,6 +189,7 @@ export function attachWebSocketServer(server: HttpServer): void {
 
 export function broadcastEvent(event: WsEvent, targetRooms: string[]): void {
   if (targetRooms.length === 0) return;
+  persistBroadcastEvent(event, targetRooms);
 
   // Fast O(k) room lookup instead of scanning all connected sockets
   const recipients = new Set<ClientMeta>();

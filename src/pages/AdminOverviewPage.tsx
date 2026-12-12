@@ -31,7 +31,7 @@ interface OverviewAnalytics {
 }
 
 export default function AdminOverviewPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, token } = useAuth();
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [analytics, setAnalytics] = useState<OverviewAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
@@ -56,7 +56,7 @@ export default function AdminOverviewPage() {
     if (evt.type === 'vendor:created' || evt.type === 'vendor:updated' || evt.type === 'order:created') {
       void loadData();
     }
-  });
+  }, () => token);
 
   return (
     <AdminLayout title="Dashboard Overview">

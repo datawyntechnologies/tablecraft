@@ -12,6 +12,7 @@ import {
   requireVendorModule,
   signSessionToken,
   verifyPassword,
+  verifySessionToken,
   type AuthedRequest,
 } from './server/auth.js';
 import { dispatchVendorNotification } from './server/notifications.js';
@@ -24,7 +25,7 @@ import {
   type PublicOrderRequestBody,
   type VerifyGatewayPayload,
 } from './server/payments.js';
-import { attachWebSocketServer, broadcastEvent } from './server/realtime.js';
+import { attachWebSocketServer, broadcastEvent, fetchEventsSince } from './server/realtime.js';
 import {
   allModulesEnabled,
   defaultOrderTypes,
@@ -69,6 +70,7 @@ import {
   setPublicCache,
   setPublicPlatformJsonCache,
   setPublicVendorsListJsonCache,
+  syncStoreIfStale,
   updateMenuItem,
   updateNotificationTemplate,
   updateOrder,
@@ -258,10 +260,12 @@ function configureApp(app: express.Express): void {
   });
 
   app.use((_req, _res, next) => {
-    void ensureStoreInitialized().then(
-      () => next(),
-      (err) => next(err)
-    );
+    void ensureStoreInitialized()
+      .then(() => syncStoreIfStale())
+      .then(
+        () => next(),
+        (err) => next(err)
+      );
   });
 
   if (process.env.NODE_ENV === 'production') {
@@ -1788,6 +1792,39 @@ function configureApp(app: express.Express): void {
   });
 
   // =========================================================================
+  // REALTIME FALLBACK (WebSocket replacement for serverless deployments)
+  // =========================================================================
+  app.get('/api/realtime/events', async (req, res) => {
+    const rawRooms = typeof req.query.rooms === 'string' ? req.query.rooms.split(',') : [];
+    const sinceTs = Number(req.query.since);
+    const since =
+      Number.isFinite(sinceTs) && sinceTs > 0 ? new Date(sinceTs) : new Date(Date.now() - 60_000);
+
+    const auth = req.headers.authorization;
+    const user = auth?.startsWith('Bearer ') ? verifySessionToken(auth.slice(7).trim()) : null;
+    const allowedRooms = rawRooms
+      .map((r) => r.trim())
+      .filter((r) => {
+        if (!r || r.length > 120) return false;
+        if (r === 'admin') return user?.role === 'super_admin';
+        if (r.startsWith('vendor:')) {
+          return user?.role === 'vendor' && user.vendorId === r.slice('vendor:'.length);
+        }
+        return r.startsWith('public:') || r.startsWith('order:');
+      })
+      .slice(0, 20);
+
+    if (allowedRooms.length === 0) {
+      res.json({ events: [], serverTime: Date.now() });
+      return;
+    }
+
+    const now = Date.now();
+    const events = await fetchEventsSince(allowedRooms, since, new Date(now));
+    res.json({ events, serverTime: now });
+  });
+
+  // =========================================================================
   // PUBLIC QR MENU & LIVE ORDER TRACKER ROUTES (/r/:vendorSlug)
   // Pre-serialized JSON caches eliminate stringify overhead under 1,000+ RPS
   // =========================================================================
@@ -2028,7 +2065,7 @@ async function startLocalServer(app: express.Express, server: http.Server): Prom
   });
 }
 
-const app = express();
+export const app = express();
 configureApp(app);
 
 const server = http.createServer(app);

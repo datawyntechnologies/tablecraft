@@ -44,7 +44,7 @@ const DEFAULT_MODULES: Record<SidebarModuleKey, boolean> = {
 };
 
 export default function AdminDashboardPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, token } = useAuth();
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [analytics, setAnalytics] = useState<OverviewAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
@@ -92,7 +92,7 @@ export default function AdminDashboardPage() {
     if (evt.type === 'vendor:created' || evt.type === 'vendor:updated') {
       loadData();
     }
-  });
+  }, () => token);
 
   const openCreateDrawer = () => {
     setEditingVendor(null);

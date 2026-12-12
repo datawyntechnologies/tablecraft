@@ -118,7 +118,7 @@ function playChime(force = false): void {
 }
 
 export function VendorWorkspaceProvider({ children }: { children: React.ReactNode }) {
-  const { user, vendor: authVendor, setVendorState, apiFetch } = useAuth();
+  const { user, vendor: authVendor, setVendorState, apiFetch, token } = useAuth();
   const [vendor, setVendor] = useState<Vendor | null>(authVendor);
   const [tables, setTables] = useState<DiningTable[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
@@ -371,7 +371,7 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
         break;
       }
     }
-  });
+  }, () => token);
 
   const value = useMemo<VendorWorkspaceValue>(
     () => ({
