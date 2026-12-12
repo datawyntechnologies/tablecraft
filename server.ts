@@ -1,0 +1,1978 @@
+import 'dotenv/config';
+import compression from 'compression';
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import QRCode from 'qrcode';
+import { createServer as createViteServer } from 'vite';
+import {
+  hashPassword,
+  requireAuth,
+  requireSuperAdmin,
+  requireVendor,
+  requireVendorModule,
+  signSessionToken,
+  verifyPassword,
+  type AuthedRequest,
+} from './server/auth.js';
+import { dispatchVendorNotification } from './server/notifications.js';
+import {
+  computeVendorOrderDraft,
+  createGatewayIntent,
+  finalizePublicOrder,
+  getPublicPaymentCapabilities,
+  verifyAndFinalizeGatewayPayment,
+  type PublicOrderRequestBody,
+  type VerifyGatewayPayload,
+} from './server/payments.js';
+import { attachWebSocketServer, broadcastEvent } from './server/realtime.js';
+import {
+  allModulesEnabled,
+  defaultOrderTypes,
+  defaultPaymentMethods,
+  defaultPlatformSettings,
+  defaultVendorOfferPopup,
+  defaultVendorOffers,
+  defaultVendorSeo,
+} from './server/seed.js';
+import {
+  addBill,
+  addCampaign,
+  addMenuItem,
+  addOrder,
+  addTable,
+  addVendor,
+  deleteMenuItem,
+  deleteTable,
+  findSuperAdminByCredential,
+  findVendorByCredential,
+  getOrderByIdGlobal,
+  getPlatformAnalytics,
+  getPlatformSettings,
+  getPublicCache,
+  getPublicPlatformJsonCache,
+  getPublicVendorsListJsonCache,
+  getTableById,
+  getTableByNumber,
+  getVendorById,
+  getVendorBySlug,
+  initStore,
+  listBills,
+  listCampaigns,
+  listCustomers,
+  listMenuItems,
+  listNotificationLogs,
+  listNotificationTemplates,
+  listOrders,
+  listTables,
+  listVendors,
+  sanitizeVendor,
+  setPublicCache,
+  setPublicPlatformJsonCache,
+  setPublicVendorsListJsonCache,
+  updateMenuItem,
+  updateNotificationTemplate,
+  updateOrder,
+  updatePlatformSettings,
+  updateTable,
+  updateVendor,
+  upsertCustomerFromOrder,
+} from './server/store.js';
+import type {
+  AuthSessionUser,
+  Bill,
+  Campaign,
+  DietaryType,
+  DiningTable,
+  MenuItem,
+  NotificationTemplate,
+  Order,
+  OrderItem,
+  OrderStatus,
+  OrderType,
+  OfferPopupConfig,
+  PaymentGatewayProvider,
+  PaymentMode,
+  PlatformSettings,
+  PublicVendorProfile,
+  SeoConfig,
+  SidebarModuleKey,
+  SpecialOffer,
+  Vendor,
+} from './src/shared/types.js';
+
+const PORT = 3000;
+
+function isSafeImageUrl(url: string | undefined): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (trimmed === '') return true;
+  if (trimmed.startsWith('/')) return true;
+  if (trimmed.startsWith('data:image/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isSafeExternalUrl(url: string | undefined): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (trimmed === '') return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSpecialOffers(raw: unknown): SpecialOffer[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 12)
+    .map((item, idx) => {
+      const o = item as Partial<SpecialOffer>;
+      const title = typeof o.title === 'string' ? o.title.trim() : '';
+      if (!title) return null;
+      return {
+        id: typeof o.id === 'string' && o.id.trim() ? o.id.trim() : `off-${Date.now()}-${idx}`,
+        title,
+        subtitle: typeof o.subtitle === 'string' ? o.subtitle.trim() : '',
+        code: typeof o.code === 'string' ? o.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') : '',
+        discountType: o.discountType === 'flat' ? ('flat' as const) : ('percent' as const),
+        discountValue: Math.max(0, Number(o.discountValue) || 0),
+        minOrder: Math.max(0, Number(o.minOrder) || 0),
+        accentColor: typeof o.accentColor === 'string' && o.accentColor.trim() ? o.accentColor.trim() : '#14532D',
+        imageUrl:
+          typeof o.imageUrl === 'string' && isSafeImageUrl(o.imageUrl) ? o.imageUrl.trim() : '',
+        active: o.active !== undefined ? Boolean(o.active) : true,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+}
+
+function sanitizeOfferPopup(raw: unknown, fallback: OfferPopupConfig): OfferPopupConfig {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const p = raw as Partial<OfferPopupConfig>;
+  return {
+    enabled: p.enabled !== undefined ? Boolean(p.enabled) : fallback.enabled,
+    kicker: typeof p.kicker === 'string' ? p.kicker.trim() || fallback.kicker : fallback.kicker,
+    title: typeof p.title === 'string' ? p.title.trim() || fallback.title : fallback.title,
+    description: typeof p.description === 'string' ? p.description.trim() : fallback.description,
+    code:
+      typeof p.code === 'string'
+        ? p.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '')
+        : fallback.code,
+    discountType: p.discountType === 'flat' ? ('flat' as const) : ('percent' as const),
+    discountValue: Math.max(0, Number(p.discountValue ?? fallback.discountValue) || 0),
+    minOrder: Math.max(0, Number(p.minOrder ?? fallback.minOrder) || 0),
+    ctaLabel: typeof p.ctaLabel === 'string' ? p.ctaLabel.trim() || 'Claim Offer' : fallback.ctaLabel,
+    imageUrl:
+      typeof p.imageUrl === 'string' && isSafeImageUrl(p.imageUrl) ? p.imageUrl.trim() : fallback.imageUrl,
+    delaySeconds: Math.max(3, Math.min(60, Number(p.delaySeconds ?? fallback.delaySeconds) || 10)),
+  };
+}
+
+function buildPublicVendorProfile(v: Vendor): PublicVendorProfile {
+  return {
+    id: v.id,
+    slug: v.slug,
+    status: v.status,
+    settings: v.settings,
+    activeChannels: {
+      whatsapp: Boolean(v.entitlements.whatsappAlerts && v.settings.vendorWhatsappEnabled),
+      email: Boolean(v.entitlements.emailAlerts && v.settings.vendorEmailEnabled),
+      adminWhatsappEnabled: v.entitlements.whatsappAlerts,
+      adminEmailEnabled: v.entitlements.emailAlerts,
+    },
+  };
+}
+
+function formatStatusLabel(status: OrderStatus): string {
+  switch (status) {
+    case 'placed':
+      return 'Order Placed';
+    case 'preparing':
+      return 'Accepted & Preparing';
+    case 'ready':
+      return 'Ready / Served';
+    case 'completed':
+      return 'Completed';
+    case 'cancelled':
+      return 'Cancelled';
+  }
+}
+
+async function startServer() {
+  await initStore();
+
+  const app = express();
+  app.disable('x-powered-by');
+  if (process.env.NODE_ENV === 'production') {
+    app.use(compression({ threshold: 512 }));
+  } else {
+    app.use('/api', compression({ threshold: 512 }));
+  }
+  app.use(express.json({ limit: '4mb' }));
+
+  const qrDataUrlCache = new Map<string, string>();
+
+  // =========================================================================
+  // AUTHENTICATION PORTALS
+  // =========================================================================
+  app.post('/api/auth/admin/login', async (req, res) => {
+    const { identifier, password } = req.body as { identifier?: string; password?: string };
+    if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
+      res.status(400).json({ error: 'Email/username and password are required.' });
+      return;
+    }
+    const admin = await findSuperAdminByCredential(identifier);
+    if (!admin || !verifyPassword(password, admin.passwordHash)) {
+      res.status(401).json({ error: 'Invalid Super Admin credentials.' });
+      return;
+    }
+    const user: AuthSessionUser = {
+      role: 'super_admin',
+      userId: admin.id,
+      email: admin.email,
+      username: admin.username,
+      name: admin.name,
+    };
+    const token = signSessionToken(user);
+    res.json({ token, user });
+  });
+
+  app.post('/api/auth/vendor/login', async (req, res) => {
+    const { identifier, password } = req.body as { identifier?: string; password?: string };
+    if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
+      res.status(400).json({ error: 'Email/username and password are required.' });
+      return;
+    }
+    const vendor = await findVendorByCredential(identifier);
+    if (!vendor || !vendor.passwordHash || !verifyPassword(password, vendor.passwordHash)) {
+      res.status(401).json({ error: 'Invalid restaurant vendor credentials.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({
+        error: 'This restaurant account is currently suspended. Please contact platform support.',
+      });
+      return;
+    }
+    const user: AuthSessionUser = {
+      role: 'vendor',
+      userId: vendor.id,
+      email: vendor.loginEmail,
+      username: vendor.loginUsername,
+      name: vendor.settings.restaurantName,
+      vendorId: vendor.id,
+      vendorSlug: vendor.slug,
+    };
+    const token = signSessionToken(user);
+    res.json({ token, user, vendor: sanitizeVendor(vendor) });
+  });
+
+  app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role === 'vendor' && user.vendorId) {
+      const vendor = await getVendorById(user.vendorId);
+      if (!vendor) {
+        res.status(404).json({ error: 'Vendor not found' });
+        return;
+      }
+      if (vendor.status === 'suspended') {
+        res.status(403).json({ error: 'Account suspended' });
+        return;
+      }
+      res.json({ user, vendor: sanitizeVendor(vendor) });
+      return;
+    }
+    res.json({ user });
+  });
+
+  // =========================================================================
+  // SUPER ADMIN ROUTES
+  // =========================================================================
+  app.get('/api/admin/overview', requireSuperAdmin, async (_req, res) => {
+    const [vendors, analytics, platformSettings] = await Promise.all([
+      listVendors(),
+      getPlatformAnalytics(),
+      getPlatformSettings(),
+    ]);
+    res.json({ vendors, analytics, platformSettings });
+  });
+
+  app.get('/api/admin/settings', requireSuperAdmin, async (_req, res) => {
+    const platformSettings = await getPlatformSettings();
+    res.json({ platformSettings });
+  });
+
+  app.put('/api/admin/settings', requireSuperAdmin, async (req, res) => {
+    const body = req.body as Partial<PlatformSettings>;
+    if (
+      !isSafeImageUrl(body.logoUrl) ||
+      !isSafeImageUrl(body.seo?.ogImageUrl) ||
+      !isSafeImageUrl(body.offerPopup?.imageUrl)
+    ) {
+      res.status(400).json({ error: 'Invalid logo, OpenGraph, or offer popup image URL.' });
+      return;
+    }
+    if (body.seo?.canonicalUrl && !isSafeExternalUrl(body.seo.canonicalUrl)) {
+      res.status(400).json({ error: 'Canonical URL must start with http:// or https://.' });
+      return;
+    }
+    const sl = body.socialLinks;
+    if (
+      sl &&
+      (!isSafeExternalUrl(sl.website) ||
+        !isSafeExternalUrl(sl.instagram) ||
+        !isSafeExternalUrl(sl.twitter) ||
+        !isSafeExternalUrl(sl.linkedin) ||
+        !isSafeExternalUrl(sl.facebook))
+    ) {
+      res.status(400).json({ error: 'Social media links must use valid http:// or https:// URLs.' });
+      return;
+    }
+
+    const currentSettings = await getPlatformSettings();
+    const defSeo = defaultPlatformSettings().seo!;
+    const nextSeo: SeoConfig | undefined = body.seo
+      ? {
+          metaTitle: body.seo.metaTitle?.trim() || currentSettings.seo?.metaTitle || defSeo.metaTitle,
+          metaDescription:
+            body.seo.metaDescription?.trim() || currentSettings.seo?.metaDescription || defSeo.metaDescription,
+          keywords: body.seo.keywords !== undefined ? body.seo.keywords.trim() : currentSettings.seo?.keywords || defSeo.keywords,
+          ogTitle: body.seo.ogTitle?.trim() || body.seo.metaTitle?.trim() || currentSettings.seo?.ogTitle || defSeo.ogTitle,
+          ogDescription:
+            body.seo.ogDescription?.trim() ||
+            body.seo.metaDescription?.trim() ||
+            currentSettings.seo?.ogDescription ||
+            defSeo.ogDescription,
+          ogImageUrl:
+            body.seo.ogImageUrl !== undefined
+              ? body.seo.ogImageUrl.trim()
+              : currentSettings.seo?.ogImageUrl || defSeo.ogImageUrl,
+          canonicalUrl:
+            body.seo.canonicalUrl !== undefined
+              ? body.seo.canonicalUrl.trim()
+              : currentSettings.seo?.canonicalUrl || '',
+          robotsIndex:
+            body.seo.robotsIndex !== undefined
+              ? Boolean(body.seo.robotsIndex)
+              : currentSettings.seo?.robotsIndex ?? true,
+          structuredDataEnabled:
+            body.seo.structuredDataEnabled !== undefined
+              ? Boolean(body.seo.structuredDataEnabled)
+              : currentSettings.seo?.structuredDataEnabled ?? true,
+        }
+      : undefined;
+
+    const nextOffers =
+      body.specialOffers !== undefined ? sanitizeSpecialOffers(body.specialOffers) : undefined;
+    const nextPopup =
+      body.offerPopup !== undefined
+        ? sanitizeOfferPopup(
+            body.offerPopup,
+            currentSettings.offerPopup || defaultPlatformSettings().offerPopup!
+          )
+        : undefined;
+
+    const updated = await updatePlatformSettings({
+      ...(body.companyName !== undefined ? { companyName: body.companyName.trim() || 'TableCraft' } : {}),
+      ...(body.logoUrl !== undefined ? { logoUrl: body.logoUrl.trim() } : {}),
+      ...(body.tagline !== undefined ? { tagline: body.tagline.trim() } : {}),
+      ...(body.location !== undefined ? { location: body.location.trim() } : {}),
+      ...(body.contactEmail !== undefined ? { contactEmail: body.contactEmail.trim() } : {}),
+      ...(body.contactPhone !== undefined ? { contactPhone: body.contactPhone.trim() } : {}),
+      ...(sl
+        ? {
+            socialLinks: {
+              website: (sl.website || '').trim(),
+              instagram: (sl.instagram || '').trim(),
+              twitter: (sl.twitter || '').trim(),
+              linkedin: (sl.linkedin || '').trim(),
+              facebook: (sl.facebook || '').trim(),
+            },
+          }
+        : {}),
+      ...(nextSeo ? { seo: nextSeo } : {}),
+      ...(nextOffers !== undefined ? { specialOffers: nextOffers } : {}),
+      ...(nextPopup !== undefined ? { offerPopup: nextPopup } : {}),
+    });
+
+    broadcastEvent({ type: 'platform:updated', payload: updated }, ['admin', 'public:platform']);
+    res.json({ platformSettings: updated });
+  });
+
+  app.get('/api/admin/vendors', requireSuperAdmin, async (_req, res) => {
+    const vendors = await listVendors();
+    res.json({ vendors });
+  });
+
+  app.post('/api/admin/vendors', requireSuperAdmin, async (req, res) => {
+    const body = req.body as {
+      restaurantName?: string;
+      slug?: string;
+      cuisineType?: string;
+      tagline?: string;
+      phone?: string;
+      supportEmail?: string;
+      address?: string;
+      gstin?: string;
+      currencySymbol?: string;
+      taxPercentage?: number;
+      loginEmail?: string;
+      loginUsername?: string;
+      password?: string;
+      whatsappAlerts?: boolean;
+      emailAlerts?: boolean;
+      sidebarModules?: Partial<Record<SidebarModuleKey, boolean>>;
+      tableCount?: number;
+    };
+
+    if (!body.restaurantName?.trim() || !body.slug?.trim() || !body.loginEmail?.trim() || !body.password) {
+      res.status(400).json({ error: 'Restaurant name, slug, login email, and password are required.' });
+      return;
+    }
+
+    const cleanSlug = body.slug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!cleanSlug) {
+      res.status(400).json({ error: 'Invalid URL slug.' });
+      return;
+    }
+
+    const existingSlug = await getVendorBySlug(cleanSlug);
+    if (existingSlug) {
+      res.status(409).json({ error: 'A vendor with this URL slug already exists.' });
+      return;
+    }
+    const existingCred =
+      (await findVendorByCredential(body.loginEmail)) ||
+      (body.loginUsername ? await findVendorByCredential(body.loginUsername) : undefined);
+    if (existingCred) {
+      res.status(409).json({ error: 'Login email or username is already assigned to another vendor.' });
+      return;
+    }
+
+    const vendorId = `v-${Date.now().toString(36)}`;
+    const now = new Date().toISOString();
+    const restaurantName = body.restaurantName.trim();
+    const whatsappAlerts = body.whatsappAlerts ?? true;
+    const emailAlerts = body.emailAlerts ?? true;
+
+    const newVendor: Vendor = {
+      id: vendorId,
+      slug: cleanSlug,
+      status: 'active',
+      loginEmail: body.loginEmail.trim().toLowerCase(),
+      loginUsername: (body.loginUsername || cleanSlug).trim().toLowerCase(),
+      passwordHash: hashPassword(body.password),
+      entitlements: {
+        whatsappAlerts,
+        emailAlerts,
+        sidebarModules: allModulesEnabled(body.sidebarModules || {}),
+      },
+      settings: {
+        restaurantName,
+        logoUrl: '',
+        tagline: body.tagline?.trim() || 'Freshly prepared dishes & effortless table ordering',
+        cuisineType: body.cuisineType?.trim() || 'Modern Dining',
+        phone: body.phone?.trim() || '+91 98000 00000',
+        supportEmail: body.supportEmail?.trim() || body.loginEmail.trim().toLowerCase(),
+        address: body.address?.trim() || 'Main Boulevard, City Center',
+        gstin: body.gstin?.trim() || '29AAACT0000A1Z5',
+        currencySymbol: body.currencySymbol?.trim() || '₹',
+        taxPercentage: typeof body.taxPercentage === 'number' ? body.taxPercentage : 5,
+        primaryColor: '#0F172A',
+        secondaryColor: '#0D9488',
+        themeMode: 'light',
+        heroBannerUrl: '/src/assets/images/hero_bistro_banner_1796549760024.jpg',
+        openingHours: '10:00 AM – 11:00 PM Daily',
+        vendorWhatsappEnabled: whatsappAlerts,
+        vendorEmailEnabled: emailAlerts,
+        orderTypes: defaultOrderTypes(),
+        paymentMethods: defaultPaymentMethods(`${cleanSlug.replace(/[^a-z0-9]/g, '')}@upi`),
+        seo: defaultVendorSeo(
+          restaurantName,
+          body.cuisineType?.trim() || 'Modern Dining',
+          body.tagline?.trim() || 'Freshly prepared dishes & effortless table ordering',
+          '/src/assets/images/hero_bistro_banner_1796549760024.jpg'
+        ),
+        menuCategories: ['Signature Dishes', 'Starters', 'Beverages'],
+        specialOffers: defaultVendorOffers(restaurantName, cleanSlug),
+        offerPopup: defaultVendorOfferPopup(
+          restaurantName,
+          cleanSlug,
+          '/src/assets/images/hero_bistro_banner_1796549760024.jpg'
+        ),
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const count = Math.min(Math.max(Number(body.tableCount) || 4, 1), 30);
+    const initialTables: DiningTable[] = Array.from({ length: count }, (_, i) => ({
+      id: `t-${vendorId}-${i + 1}`,
+      vendorId,
+      number: `T${i + 1}`,
+      label: `Table ${i + 1}`,
+      capacity: i % 2 === 0 ? 4 : 2,
+      zone: 'Main Hall',
+      status: 'vacant',
+      activeOrderIds: [],
+    }));
+
+    const initialTemplates: NotificationTemplate[] = [
+      {
+        id: `tpl-${vendorId}-wa-confirm`,
+        vendorId,
+        key: 'order_confirmation',
+        name: 'Order Confirmation',
+        channel: 'whatsapp',
+        body: `Hi {{customerName}}, your order {{orderNumber}} at ${restaurantName} (Table {{tableNumber}}) is confirmed! Total: {{total}}.`,
+      },
+      {
+        id: `tpl-${vendorId}-wa-status`,
+        vendorId,
+        key: 'status_update',
+        name: 'Live Status Update',
+        channel: 'whatsapp',
+        body: `Update from ${restaurantName}: Order {{orderNumber}} is now *{{statusLabel}}*.`,
+      },
+      {
+        id: `tpl-${vendorId}-em-confirm`,
+        vendorId,
+        key: 'order_confirmation',
+        name: 'Email Order Confirmation',
+        channel: 'email',
+        subject: `${restaurantName} — Order {{orderNumber}} Confirmed`,
+        body: `Hello {{customerName}}, we received your order {{orderNumber}} for {{total}}.`,
+      },
+      {
+        id: `tpl-${vendorId}-em-invoice`,
+        vendorId,
+        key: 'digital_invoice',
+        name: 'Digital GST Invoice',
+        channel: 'email',
+        subject: `Receipt from ${restaurantName} ({{billNumber}})`,
+        body: `Thank you for dining with ${restaurantName}, {{customerName}}! Invoice {{billNumber}} for {{total}}.`,
+      },
+    ];
+
+    const created = await addVendor(newVendor, initialTables, initialTemplates);
+    broadcastEvent({ type: 'vendor:created', vendorId: created.id, payload: created }, ['admin']);
+    res.status(201).json({ vendor: created });
+  });
+
+  app.patch('/api/admin/vendors/:vendorId', requireSuperAdmin, async (req, res) => {
+    const { vendorId } = req.params;
+    const body = req.body as {
+      restaurantName?: string;
+      slug?: string;
+      status?: 'active' | 'suspended';
+      loginEmail?: string;
+      loginUsername?: string;
+      password?: string;
+      cuisineType?: string;
+      phone?: string;
+      entitlements?: {
+        whatsappAlerts?: boolean;
+        emailAlerts?: boolean;
+        sidebarModules?: Partial<Record<SidebarModuleKey, boolean>>;
+      };
+    };
+
+    const current = await getVendorById(vendorId);
+    if (!current) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+
+    if (body.slug && body.slug.trim().toLowerCase() !== current.slug) {
+      const cleanSlug = body.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+      const dup = await getVendorBySlug(cleanSlug);
+      if (dup && dup.id !== vendorId) {
+        res.status(409).json({ error: 'Slug already in use by another vendor.' });
+        return;
+      }
+    }
+
+    const updated = await updateVendor(vendorId, (v) => {
+      const nextSlug = body.slug
+        ? body.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+        : v.slug;
+      const nextModules = body.entitlements?.sidebarModules
+        ? { ...v.entitlements.sidebarModules, ...body.entitlements.sidebarModules }
+        : v.entitlements.sidebarModules;
+
+      return {
+        ...v,
+        slug: nextSlug,
+        status: body.status ?? v.status,
+        loginEmail: body.loginEmail ? body.loginEmail.trim().toLowerCase() : v.loginEmail,
+        loginUsername: body.loginUsername ? body.loginUsername.trim().toLowerCase() : v.loginUsername,
+        passwordHash: body.password ? hashPassword(body.password) : v.passwordHash,
+        entitlements: {
+          whatsappAlerts: body.entitlements?.whatsappAlerts ?? v.entitlements.whatsappAlerts,
+          emailAlerts: body.entitlements?.emailAlerts ?? v.entitlements.emailAlerts,
+          sidebarModules: nextModules,
+        },
+        settings: {
+          ...v.settings,
+          restaurantName: body.restaurantName?.trim() || v.settings.restaurantName,
+          cuisineType: body.cuisineType?.trim() || v.settings.cuisineType,
+          phone: body.phone?.trim() || v.settings.phone,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+
+    broadcastEvent(
+      { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+      ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
+    );
+    res.json({ vendor: updated });
+  });
+
+  app.get('/api/admin/vendors/:vendorId/tables', requireSuperAdmin, async (req, res) => {
+    const vendor = await getVendorById(req.params.vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const tables = await listTables(vendor.id);
+    res.json({ vendor: sanitizeVendor(vendor), tables });
+  });
+
+  app.post('/api/admin/vendors/:vendorId/tables', requireSuperAdmin, async (req, res) => {
+    const vendor = await getVendorById(req.params.vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const { number, label, capacity, zone } = req.body as {
+      number?: string;
+      label?: string;
+      capacity?: number;
+      zone?: string;
+    };
+    if (!number?.trim()) {
+      res.status(400).json({ error: 'Table number is required' });
+      return;
+    }
+    const table: DiningTable = {
+      id: `t-${vendor.id}-${Date.now().toString(36)}`,
+      vendorId: vendor.id,
+      number: number.trim().toUpperCase(),
+      label: label?.trim() || `Table ${number.trim().toUpperCase()}`,
+      capacity: Math.max(1, Number(capacity) || 4),
+      zone: zone?.trim() || 'Main Hall',
+      status: 'vacant',
+      activeOrderIds: [],
+    };
+    await addTable(table);
+    broadcastEvent({ type: 'table:updated', vendorId: vendor.id, payload: table }, [`vendor:${vendor.id}`]);
+    res.status(201).json({ table });
+  });
+
+  // =========================================================================
+  // QR CODE GENERATION ENDPOINT (Cached in-memory for instant bursts)
+  // =========================================================================
+  app.get('/api/qr/generate', async (req, res) => {
+    const url = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('/'))) {
+      res.status(400).json({ error: 'Valid target URL required' });
+      return;
+    }
+    const cachedQr = qrDataUrlCache.get(url);
+    if (cachedQr) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.json({ dataUrl: cachedQr });
+      return;
+    }
+    try {
+      const dataUrl = await QRCode.toDataURL(url, {
+        width: 360,
+        margin: 2,
+        color: { dark: '#0F172A', light: '#FFFFFF' },
+      });
+      if (qrDataUrlCache.size >= 500) {
+        const firstKey = qrDataUrlCache.keys().next().value;
+        if (firstKey) qrDataUrlCache.delete(firstKey);
+      }
+      qrDataUrlCache.set(url, dataUrl);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.json({ dataUrl });
+    } catch {
+      res.status(500).json({ error: 'Failed to generate QR image' });
+    }
+  });
+
+  // =========================================================================
+  // VENDOR PORTAL ROUTES (Strictly scoped by req.authUser.vendorId & module)
+  // =========================================================================
+  app.get('/api/vendor/bootstrap', requireVendor, async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const vendor = (await getVendorById(vendorId))!;
+    const [tables, menuItems, orders, bills, customers, templates, logs, campaigns] = await Promise.all([
+      listTables(vendorId),
+      listMenuItems(vendorId),
+      listOrders(vendorId),
+      listBills(vendorId),
+      listCustomers(vendorId),
+      listNotificationTemplates(vendorId),
+      listNotificationLogs(vendorId),
+      listCampaigns(vendorId),
+    ]);
+
+    res.json({
+      vendor: sanitizeVendor(vendor),
+      tables,
+      menuItems,
+      orders,
+      bills,
+      customers,
+      templates,
+      logs,
+      campaigns,
+    });
+  });
+
+  // --- Vendor Settings & Branding ---
+  app.put('/api/vendor/settings', requireVendorModule('settings'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const body = req.body as Partial<Vendor['settings']>;
+
+    if (
+      !isSafeImageUrl(body.logoUrl) ||
+      !isSafeImageUrl(body.heroBannerUrl) ||
+      !isSafeImageUrl(body.seo?.ogImageUrl) ||
+      !isSafeImageUrl(body.offerPopup?.imageUrl)
+    ) {
+      res.status(400).json({ error: 'Invalid image URL protocol.' });
+      return;
+    }
+    if (body.seo?.canonicalUrl && !isSafeExternalUrl(body.seo.canonicalUrl)) {
+      res.status(400).json({ error: 'Canonical URL must start with http:// or https://.' });
+      return;
+    }
+
+    const updated = await updateVendor(vendorId, (v) => {
+      const curOrderTypes = v.settings.orderTypes || defaultOrderTypes();
+      const curPaymentMethods = v.settings.paymentMethods || defaultPaymentMethods();
+      const curSeo =
+        v.settings.seo ||
+        defaultVendorSeo(
+          v.settings.restaurantName,
+          v.settings.cuisineType,
+          v.settings.tagline,
+          v.settings.heroBannerUrl
+        );
+
+      const nextOrderTypes = body.orderTypes
+        ? {
+            dineIn: Boolean(body.orderTypes.dineIn),
+            takeaway: Boolean(body.orderTypes.takeaway),
+            delivery: Boolean(body.orderTypes.delivery),
+            deliveryFee: Math.max(0, Number(body.orderTypes.deliveryFee) || 0),
+            freeDeliveryAbove: Math.max(0, Number(body.orderTypes.freeDeliveryAbove) || 0),
+            estimatedPickupMins: Math.max(1, Number(body.orderTypes.estimatedPickupMins) || 15),
+            estimatedDeliveryMins: Math.max(5, Number(body.orderTypes.estimatedDeliveryMins) || 35),
+          }
+        : curOrderTypes;
+
+      if (!nextOrderTypes.dineIn && !nextOrderTypes.takeaway && !nextOrderTypes.delivery) {
+        nextOrderTypes.dineIn = true;
+      }
+
+      const rawProvider = body.paymentMethods?.gatewayProvider;
+      const gatewayProvider: PaymentGatewayProvider =
+        rawProvider === 'razorpay' || rawProvider === 'stripe' || rawProvider === 'built_in' || rawProvider === 'auto'
+          ? rawProvider
+          : curPaymentMethods.gatewayProvider || 'auto';
+
+      const nextPaymentMethods = body.paymentMethods
+        ? {
+            cash: Boolean(body.paymentMethods.cash),
+            card: Boolean(body.paymentMethods.card),
+            upi: Boolean(body.paymentMethods.upi),
+            upiId: body.paymentMethods.upiId !== undefined ? body.paymentMethods.upiId.trim() : curPaymentMethods.upiId,
+            gatewayProvider,
+          }
+        : curPaymentMethods;
+
+      if (!nextPaymentMethods.cash && !nextPaymentMethods.card && !nextPaymentMethods.upi) {
+        nextPaymentMethods.cash = true;
+      }
+
+      const nextSeo: SeoConfig = body.seo
+        ? {
+            metaTitle: body.seo.metaTitle?.trim() || curSeo.metaTitle,
+            metaDescription: body.seo.metaDescription?.trim() || curSeo.metaDescription,
+            keywords: body.seo.keywords !== undefined ? body.seo.keywords.trim() : curSeo.keywords,
+            ogTitle: body.seo.ogTitle?.trim() || body.seo.metaTitle?.trim() || curSeo.ogTitle,
+            ogDescription:
+              body.seo.ogDescription?.trim() || body.seo.metaDescription?.trim() || curSeo.ogDescription,
+            ogImageUrl: body.seo.ogImageUrl !== undefined ? body.seo.ogImageUrl.trim() : curSeo.ogImageUrl,
+            canonicalUrl:
+              body.seo.canonicalUrl !== undefined ? body.seo.canonicalUrl.trim() : curSeo.canonicalUrl || '',
+            robotsIndex: body.seo.robotsIndex !== undefined ? Boolean(body.seo.robotsIndex) : curSeo.robotsIndex,
+            structuredDataEnabled:
+              body.seo.structuredDataEnabled !== undefined
+                ? Boolean(body.seo.structuredDataEnabled)
+                : curSeo.structuredDataEnabled,
+          }
+        : curSeo;
+
+      return {
+        ...v,
+        settings: {
+          ...v.settings,
+          restaurantName: body.restaurantName?.trim() || v.settings.restaurantName,
+          logoUrl: body.logoUrl !== undefined ? body.logoUrl.trim() : v.settings.logoUrl,
+          tagline: body.tagline !== undefined ? body.tagline.trim() : v.settings.tagline,
+          cuisineType: body.cuisineType !== undefined ? body.cuisineType.trim() : v.settings.cuisineType,
+          phone: body.phone !== undefined ? body.phone.trim() : v.settings.phone,
+          supportEmail: body.supportEmail !== undefined ? body.supportEmail.trim() : v.settings.supportEmail,
+          address: body.address !== undefined ? body.address.trim() : v.settings.address,
+          gstin: body.gstin !== undefined ? body.gstin.trim() : v.settings.gstin,
+          currencySymbol: body.currencySymbol !== undefined ? body.currencySymbol.trim() || '₹' : v.settings.currencySymbol,
+          taxPercentage:
+            body.taxPercentage !== undefined ? Math.max(0, Math.min(30, Number(body.taxPercentage) || 0)) : v.settings.taxPercentage,
+          primaryColor: body.primaryColor || v.settings.primaryColor,
+          secondaryColor: body.secondaryColor || v.settings.secondaryColor,
+          themeMode: body.themeMode === 'dark' || body.themeMode === 'light' ? body.themeMode : v.settings.themeMode,
+          heroBannerUrl: body.heroBannerUrl !== undefined ? body.heroBannerUrl.trim() : v.settings.heroBannerUrl,
+          openingHours: body.openingHours !== undefined ? body.openingHours.trim() : v.settings.openingHours,
+          vendorWhatsappEnabled:
+            body.vendorWhatsappEnabled !== undefined && v.entitlements.whatsappAlerts
+              ? Boolean(body.vendorWhatsappEnabled)
+              : v.settings.vendorWhatsappEnabled,
+          vendorEmailEnabled:
+            body.vendorEmailEnabled !== undefined && v.entitlements.emailAlerts
+              ? Boolean(body.vendorEmailEnabled)
+              : v.settings.vendorEmailEnabled,
+          orderTypes: nextOrderTypes,
+          paymentMethods: nextPaymentMethods,
+          seo: nextSeo,
+          menuCategories: Array.isArray(body.menuCategories)
+            ? Array.from(
+                new Set(
+                  body.menuCategories
+                    .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+                    .map((c) => c.trim())
+                )
+              )
+            : v.settings.menuCategories || [],
+          specialOffers:
+            body.specialOffers !== undefined
+              ? sanitizeSpecialOffers(body.specialOffers)
+              : v.settings.specialOffers || defaultVendorOffers(v.settings.restaurantName, v.slug),
+          offerPopup:
+            body.offerPopup !== undefined
+              ? sanitizeOfferPopup(
+                  body.offerPopup,
+                  v.settings.offerPopup ||
+                    defaultVendorOfferPopup(v.settings.restaurantName, v.slug, v.settings.heroBannerUrl)
+                )
+              : v.settings.offerPopup ||
+                defaultVendorOfferPopup(v.settings.restaurantName, v.slug, v.settings.heroBannerUrl),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+
+    broadcastEvent(
+      { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+      ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
+    );
+    res.json({ vendor: updated });
+  });
+
+  // --- Dedicated Special Offers & Promotional Popup Management ---
+  app.put('/api/vendor/offers', requireVendorModule('offers'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const body = req.body as { specialOffers?: unknown; offerPopup?: unknown };
+    const popupImageUrl =
+      body.offerPopup && typeof body.offerPopup === 'object'
+        ? (body.offerPopup as { imageUrl?: string }).imageUrl
+        : undefined;
+    if (!isSafeImageUrl(popupImageUrl)) {
+      res.status(400).json({ error: 'Invalid offer popup image URL protocol.' });
+      return;
+    }
+
+    const updated = await updateVendor(vendorId, (v) => ({
+      ...v,
+      settings: {
+        ...v.settings,
+        specialOffers:
+          body.specialOffers !== undefined
+            ? sanitizeSpecialOffers(body.specialOffers)
+            : v.settings.specialOffers || defaultVendorOffers(v.settings.restaurantName, v.slug),
+        offerPopup:
+          body.offerPopup !== undefined
+            ? sanitizeOfferPopup(
+                body.offerPopup,
+                v.settings.offerPopup ||
+                  defaultVendorOfferPopup(v.settings.restaurantName, v.slug, v.settings.heroBannerUrl)
+              )
+            : v.settings.offerPopup ||
+              defaultVendorOfferPopup(v.settings.restaurantName, v.slug, v.settings.heroBannerUrl),
+      },
+      updatedAt: new Date().toISOString(),
+    }));
+
+    if (!updated) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+
+    broadcastEvent(
+      { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+      ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
+    );
+    res.json({ vendor: updated });
+  });
+
+  // --- Separate Menu Category Management ---
+  app.post('/api/vendor/categories', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const { name } = req.body as { name?: string };
+    const clean = typeof name === 'string' ? name.trim() : '';
+    if (!clean) {
+      res.status(400).json({ error: 'Category name is required.' });
+      return;
+    }
+    const vendor = await getVendorById(vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const items = await listMenuItems(vendorId);
+    const currentCats = Array.from(
+      new Set([
+        ...(vendor.settings.menuCategories || []),
+        ...items.map((m) => m.category.trim()).filter(Boolean),
+      ])
+    );
+    if (currentCats.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      res.status(409).json({ error: `Category "${clean}" already exists.` });
+      return;
+    }
+    const nextCats = [...currentCats, clean];
+    const updated = await updateVendor(vendorId, (v) => ({
+      ...v,
+      settings: {
+        ...v.settings,
+        menuCategories: nextCats,
+      },
+      updatedAt: new Date().toISOString(),
+    }));
+    if (updated) {
+      broadcastEvent(
+        { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+        [`vendor:${updated.id}`, `public:${updated.slug}`]
+      );
+    }
+    res.status(201).json({ categories: nextCats, vendor: updated });
+  });
+
+  app.delete('/api/vendor/categories/:name', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const targetName = decodeURIComponent(req.params.name || '').trim();
+    if (!targetName) {
+      res.status(400).json({ error: 'Category name is required.' });
+      return;
+    }
+    const vendor = await getVendorById(vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const items = await listMenuItems(vendorId);
+    const currentCats = Array.from(
+      new Set([
+        ...(vendor.settings.menuCategories || []),
+        ...items.map((m) => m.category.trim()).filter(Boolean),
+      ])
+    );
+    let nextCats = currentCats.filter((c) => c.toLowerCase() !== targetName.toLowerCase());
+
+    const affected = items.filter((m) => m.category.trim().toLowerCase() === targetName.toLowerCase());
+    if (affected.length > 0) {
+      const fallbackCat = nextCats[0] || 'General';
+      if (!nextCats.includes(fallbackCat)) nextCats = [...nextCats, fallbackCat];
+      for (const dish of affected) {
+        const updatedItem = await updateMenuItem(vendorId, dish.id, (m) => ({ ...m, category: fallbackCat }));
+        if (updatedItem) {
+          broadcastEvent(
+            { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'updated', item: updatedItem } },
+            [`vendor:${vendorId}`, `public:${vendor.slug}`]
+          );
+        }
+      }
+    }
+
+    const updated = await updateVendor(vendorId, (v) => ({
+      ...v,
+      settings: {
+        ...v.settings,
+        menuCategories: nextCats,
+      },
+      updatedAt: new Date().toISOString(),
+    }));
+    if (updated) {
+      broadcastEvent(
+        { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+        [`vendor:${updated.id}`, `public:${updated.slug}`]
+      );
+    }
+    res.json({ deleted: true, categories: nextCats, vendor: updated });
+  });
+
+  // --- Menu Management ---
+  app.get('/api/vendor/menu', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+    const items = await listMenuItems(req.authUser!.vendorId!);
+    res.json({ menuItems: items });
+  });
+
+  app.post('/api/vendor/menu', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const body = req.body as Partial<MenuItem>;
+    if (!body.name?.trim() || !body.category?.trim() || typeof body.price !== 'number') {
+      res.status(400).json({ error: 'Dish name, category, and numeric price are required.' });
+      return;
+    }
+    if (!isSafeImageUrl(body.imageUrl)) {
+      res.status(400).json({ error: 'Invalid image URL.' });
+      return;
+    }
+
+    const item: MenuItem = {
+      id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      vendorId,
+      name: body.name.trim(),
+      description: body.description?.trim() || '',
+      category: body.category.trim(),
+      price: Math.max(0, Number(body.price)),
+      dietary: (['veg', 'non_veg', 'vegan', 'gluten_free'].includes(body.dietary || '')
+        ? body.dietary
+        : 'veg') as DietaryType,
+      imageUrl: body.imageUrl?.trim() || '',
+      available: body.available ?? true,
+      prepTimeMins: Math.max(1, Number(body.prepTimeMins) || 10),
+      modifiers: Array.isArray(body.modifiers)
+        ? body.modifiers
+            .filter((m) => m.name?.trim())
+            .map((m, idx) => ({
+              id: m.id || `mod-${Date.now()}-${idx}`,
+              name: m.name.trim(),
+              price: Math.max(0, Number(m.price) || 0),
+            }))
+        : [],
+    };
+    await addMenuItem(item);
+    let vendor = (await getVendorById(vendorId))!;
+    const existingCats = vendor.settings.menuCategories || [];
+    if (!existingCats.some((c) => c.toLowerCase() === item.category.toLowerCase())) {
+      const updatedV = await updateVendor(vendorId, (v) => ({
+        ...v,
+        settings: {
+          ...v.settings,
+          menuCategories: [...(v.settings.menuCategories || []), item.category],
+        },
+        updatedAt: new Date().toISOString(),
+      }));
+      if (updatedV) {
+        vendor = updatedV;
+        broadcastEvent(
+          { type: 'vendor:updated', vendorId, vendorSlug: vendor.slug, payload: vendor },
+          [`vendor:${vendorId}`, `public:${vendor.slug}`]
+        );
+      }
+    }
+    broadcastEvent(
+      { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'created', item } },
+      [`vendor:${vendorId}`, `public:${vendor.slug}`]
+    );
+    res.status(201).json({ item });
+  });
+
+  app.patch('/api/vendor/menu/:itemId', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const body = req.body as Partial<MenuItem>;
+    if (!isSafeImageUrl(body.imageUrl)) {
+      res.status(400).json({ error: 'Invalid image URL.' });
+      return;
+    }
+    const updated = await updateMenuItem(vendorId, req.params.itemId, (m) => ({
+      ...m,
+      name: body.name?.trim() || m.name,
+      description: body.description !== undefined ? body.description.trim() : m.description,
+      category: body.category?.trim() || m.category,
+      price: typeof body.price === 'number' ? Math.max(0, body.price) : m.price,
+      dietary: (body.dietary as DietaryType) || m.dietary,
+      imageUrl: body.imageUrl !== undefined ? body.imageUrl.trim() : m.imageUrl,
+      available: body.available !== undefined ? Boolean(body.available) : m.available,
+      prepTimeMins: typeof body.prepTimeMins === 'number' ? Math.max(1, body.prepTimeMins) : m.prepTimeMins,
+      modifiers: Array.isArray(body.modifiers)
+        ? body.modifiers.map((mod, idx) => ({
+            id: mod.id || `mod-${Date.now()}-${idx}`,
+            name: mod.name.trim(),
+            price: Math.max(0, Number(mod.price) || 0),
+          }))
+        : m.modifiers,
+    }));
+    if (!updated) {
+      res.status(404).json({ error: 'Menu item not found' });
+      return;
+    }
+    let vendor = (await getVendorById(vendorId))!;
+    const existingCats = vendor.settings.menuCategories || [];
+    if (!existingCats.some((c) => c.toLowerCase() === updated.category.toLowerCase())) {
+      const updatedV = await updateVendor(vendorId, (v) => ({
+        ...v,
+        settings: {
+          ...v.settings,
+          menuCategories: [...(v.settings.menuCategories || []), updated.category],
+        },
+        updatedAt: new Date().toISOString(),
+      }));
+      if (updatedV) {
+        vendor = updatedV;
+        broadcastEvent(
+          { type: 'vendor:updated', vendorId, vendorSlug: vendor.slug, payload: vendor },
+          [`vendor:${vendorId}`, `public:${vendor.slug}`]
+        );
+      }
+    }
+    broadcastEvent(
+      { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'updated', item: updated } },
+      [`vendor:${vendorId}`, `public:${vendor.slug}`]
+    );
+    res.json({ item: updated });
+  });
+
+  app.delete('/api/vendor/menu/:itemId', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const ok = await deleteMenuItem(vendorId, req.params.itemId);
+    if (!ok) {
+      res.status(404).json({ error: 'Menu item not found' });
+      return;
+    }
+    const vendor = (await getVendorById(vendorId))!;
+    broadcastEvent(
+      { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'deleted', itemId: req.params.itemId } },
+      [`vendor:${vendorId}`, `public:${vendor.slug}`]
+    );
+    res.json({ deleted: true });
+  });
+
+  // --- Tables & QR Codes ---
+  app.post('/api/vendor/tables', requireVendorModule('qr_tables'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const { number, label, capacity, zone } = req.body as {
+      number?: string;
+      label?: string;
+      capacity?: number;
+      zone?: string;
+    };
+    if (!number?.trim()) {
+      res.status(400).json({ error: 'Table number is required.' });
+      return;
+    }
+    const existing = await getTableByNumber(vendorId, number);
+    if (existing) {
+      res.status(409).json({ error: `Table ${number.trim().toUpperCase()} already exists.` });
+      return;
+    }
+    const table: DiningTable = {
+      id: `t-${vendorId}-${Date.now().toString(36)}`,
+      vendorId,
+      number: number.trim().toUpperCase(),
+      label: label?.trim() || `Table ${number.trim().toUpperCase()}`,
+      capacity: Math.max(1, Number(capacity) || 4),
+      zone: zone?.trim() || 'Main Hall',
+      status: 'vacant',
+      activeOrderIds: [],
+    };
+    await addTable(table);
+    broadcastEvent({ type: 'table:updated', vendorId, payload: table }, [`vendor:${vendorId}`]);
+    res.status(201).json({ table });
+  });
+
+  app.delete('/api/vendor/tables/:tableId', requireVendorModule('qr_tables'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const ok = await deleteTable(vendorId, req.params.tableId);
+    if (!ok) {
+      res.status(404).json({ error: 'Table not found' });
+      return;
+    }
+    broadcastEvent({ type: 'table:updated', vendorId, payload: { deletedId: req.params.tableId } }, [`vendor:${vendorId}`]);
+    res.json({ deleted: true });
+  });
+
+  // --- Live Orders & KOT Status Progression ---
+  app.patch('/api/vendor/orders/:orderId/status', requireVendorModule('live_orders'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const { status } = req.body as { status?: OrderStatus };
+    const validStatuses: OrderStatus[] = ['placed', 'preparing', 'ready', 'completed', 'cancelled'];
+    if (!status || !validStatuses.includes(status)) {
+      res.status(400).json({ error: 'Valid order status is required.' });
+      return;
+    }
+
+    const updated = await updateOrder(vendorId, req.params.orderId, (o) => ({
+      ...o,
+      status,
+      updatedAt: new Date().toISOString(),
+    }));
+    if (!updated) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    // If cancelled or completed & paid, check if table can be freed
+    if (updated.tableId && (status === 'cancelled' || (status === 'completed' && updated.paymentStatus === 'paid'))) {
+      const vendorOrders = await listOrders(vendorId);
+      const stillOpen = vendorOrders.filter(
+        (o) =>
+          o.tableId === updated.tableId &&
+          o.id !== updated.id &&
+          o.status !== 'cancelled' &&
+          o.paymentStatus !== 'paid'
+      );
+      const updatedTable = await updateTable(vendorId, updated.tableId, (t) => ({
+        ...t,
+        status: stillOpen.length > 0 ? 'occupied' : 'vacant',
+        activeOrderIds: stillOpen.map((o) => o.id),
+      }));
+      if (updatedTable) {
+        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      }
+    }
+
+    const vendor = (await getVendorById(vendorId))!;
+    const statusLabel = formatStatusLabel(status);
+
+    // Dispatch conditional WhatsApp / Email notifications for status progression
+    const vars = {
+      customerName: updated.customerName,
+      orderNumber: updated.orderNumber,
+      tableNumber: updated.tableNumber || 'Walk-in',
+      statusLabel,
+      total: `${vendor.settings.currencySymbol}${updated.total.toFixed(2)}`,
+      trackerUrl: `/r/${vendor.slug}?order=${updated.id}`,
+    };
+
+    if (updated.customerPhone) {
+      await dispatchVendorNotification({
+        vendor,
+        channel: 'whatsapp',
+        recipient: updated.customerPhone,
+        templateKey: 'status_update',
+        variables: vars,
+        orderId: updated.id,
+      });
+    }
+    if (updated.customerEmail) {
+      await dispatchVendorNotification({
+        vendor,
+        channel: 'email',
+        recipient: updated.customerEmail,
+        templateKey: 'status_update',
+        variables: vars,
+        orderId: updated.id,
+        customSubject: `${vendor.settings.restaurantName} — Order ${updated.orderNumber}: ${statusLabel}`,
+      });
+    }
+
+    broadcastEvent(
+      { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
+      [`vendor:${vendorId}`, `order:${updated.id}`]
+    );
+    res.json({ order: updated });
+  });
+
+  // --- POS Billing & Walk-In / Merged Table Settlement ---
+  app.post('/api/vendor/pos/orders', requireVendorModule('pos_billing'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const vendor = (await getVendorById(vendorId))!;
+    const body = req.body as {
+      orderType?: OrderType;
+      tableId?: string;
+      deliveryAddress?: string;
+      customerName?: string;
+      customerPhone?: string;
+      customerEmail?: string;
+      items?: { menuItemId: string; qty: number; modifierIds?: string[]; notes?: string }[];
+      discountAmount?: number;
+      settleImmediately?: boolean;
+      paymentMode?: PaymentMode;
+      splitDetails?: { cash: number; upi: number; card: number };
+    };
+
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      res.status(400).json({ error: 'At least one menu item is required.' });
+      return;
+    }
+
+    const orderType: OrderType =
+      body.orderType === 'takeaway' || body.orderType === 'delivery' || body.orderType === 'dine_in'
+        ? body.orderType
+        : body.tableId
+          ? 'dine_in'
+          : 'takeaway';
+
+    if (orderType === 'delivery' && !body.deliveryAddress?.trim()) {
+      res.status(400).json({ error: 'Delivery address is required for delivery orders.' });
+      return;
+    }
+
+    const menu = await listMenuItems(vendorId);
+    const resolvedItems: OrderItem[] = [];
+    for (const line of body.items) {
+      const dish = menu.find((m) => m.id === line.menuItemId);
+      if (!dish) continue;
+      const qty = Math.max(1, Number(line.qty) || 1);
+      const mods = (line.modifierIds || [])
+        .map((mid) => dish.modifiers.find((m) => m.id === mid))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m))
+        .map((m) => ({ name: m.name, price: m.price }));
+      const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
+      resolvedItems.push({
+        menuItemId: dish.id,
+        name: dish.name,
+        qty,
+        unitPrice: dish.price,
+        modifiers: mods,
+        lineTotal: Number((unitWithMods * qty).toFixed(2)),
+        notes: line.notes?.trim() || undefined,
+      });
+    }
+
+    if (resolvedItems.length === 0) {
+      res.status(400).json({ error: 'No valid menu items selected.' });
+      return;
+    }
+
+    let table: DiningTable | undefined;
+    if (orderType === 'dine_in' && body.tableId) {
+      table = await getTableById(vendorId, body.tableId);
+    }
+
+    const subtotal = Number(resolvedItems.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
+    const discountAmount = Math.max(0, Math.min(subtotal, Number(body.discountAmount) || 0));
+    const taxable = Math.max(0, subtotal - discountAmount);
+    const taxPercentage = vendor.settings.taxPercentage;
+    const taxAmount = Number(((taxable * taxPercentage) / 100).toFixed(2));
+    const otConfig = vendor.settings.orderTypes || defaultOrderTypes();
+    const deliveryFee =
+      orderType === 'delivery'
+        ? otConfig.freeDeliveryAbove > 0 && subtotal >= otConfig.freeDeliveryAbove
+          ? 0
+          : otConfig.deliveryFee
+        : 0;
+    const total = Number((taxable + taxAmount + deliveryFee).toFixed(2));
+    const now = new Date().toISOString();
+    const orderNum = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+    const settle = Boolean(body.settleImmediately);
+    const order: Order = {
+      id: orderId,
+      vendorId,
+      orderNumber: orderNum,
+      source: table ? 'pos_table' : 'pos_walkin',
+      orderType,
+      tableId: table?.id,
+      tableNumber:
+        orderType === 'dine_in'
+          ? table?.number || 'Dine-In'
+          : orderType === 'delivery'
+            ? 'Delivery'
+            : 'Takeaway',
+      deliveryAddress: orderType === 'delivery' ? body.deliveryAddress?.trim() : undefined,
+      deliveryFee,
+      customerName:
+        body.customerName?.trim() ||
+        (table
+          ? `Table ${table.number} Guest`
+          : orderType === 'delivery'
+            ? 'Delivery Guest'
+            : 'Takeaway Guest'),
+      customerPhone: body.customerPhone?.trim() || undefined,
+      customerEmail: body.customerEmail?.trim() || undefined,
+      items: resolvedItems,
+      subtotal,
+      taxPercentage,
+      taxAmount,
+      discountAmount,
+      total,
+      status: settle ? 'completed' : 'preparing',
+      paymentStatus: settle ? 'paid' : 'unpaid',
+      paymentMode: settle ? body.paymentMode || 'cash' : undefined,
+      splitDetails: settle && body.paymentMode === 'split' ? body.splitDetails : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    let createdBill: Bill | null = null;
+    if (settle) {
+      createdBill = {
+        id: `bill-${Date.now().toString(36)}`,
+        vendorId,
+        billNumber: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+        orderType: order.orderType,
+        tableId: table?.id,
+        tableNumber: order.tableNumber,
+        deliveryAddress: order.deliveryAddress,
+        deliveryFee: order.deliveryFee,
+        orderIds: [order.id],
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        customerEmail: order.customerEmail,
+        items: order.items,
+        subtotal: order.subtotal,
+        discountAmount: order.discountAmount,
+        taxPercentage: order.taxPercentage,
+        taxAmount: order.taxAmount,
+        total: order.total,
+        paymentMode: body.paymentMode || 'cash',
+        splitDetails: body.paymentMode === 'split' ? body.splitDetails : undefined,
+        vendorSnapshot: {
+          restaurantName: vendor.settings.restaurantName,
+          address: vendor.settings.address,
+          gstin: vendor.settings.gstin,
+          phone: vendor.settings.phone,
+          currencySymbol: vendor.settings.currencySymbol,
+        },
+        createdAt: now,
+      };
+      order.billId = createdBill.id;
+      await addBill(createdBill);
+    }
+
+    await addOrder(order);
+
+    if (table && !settle) {
+      const updatedTable = await updateTable(vendorId, table.id, (t) => ({
+        ...t,
+        status: 'occupied',
+        activeOrderIds: [...t.activeOrderIds, order.id],
+      }));
+      if (updatedTable) {
+        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      }
+    }
+
+    const customer = await upsertCustomerFromOrder(order);
+    broadcastEvent({ type: 'crm:updated', vendorId, payload: customer }, [`vendor:${vendorId}`]);
+    broadcastEvent({ type: 'order:created', vendorId, payload: order }, [`vendor:${vendorId}`]);
+    if (createdBill) {
+      broadcastEvent({ type: 'bill:created', vendorId, payload: createdBill }, [`vendor:${vendorId}`]);
+    }
+
+    res.status(201).json({ order, bill: createdBill });
+  });
+
+  app.post('/api/vendor/pos/settle', requireVendorModule('pos_billing'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const vendor = (await getVendorById(vendorId))!;
+    const { orderIds, tableId, discountAmount, paymentMode, splitDetails } = req.body as {
+      orderIds?: string[];
+      tableId?: string;
+      discountAmount?: number;
+      paymentMode?: PaymentMode;
+      splitDetails?: { cash: number; upi: number; card: number };
+    };
+
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one order to settle.' });
+      return;
+    }
+
+    const allOrders = await listOrders(vendorId);
+    const targetOrders = allOrders.filter(
+      (o) => orderIds.includes(o.id) && o.paymentStatus !== 'paid' && o.status !== 'cancelled'
+    );
+    if (targetOrders.length === 0) {
+      res.status(400).json({ error: 'No unpaid orders found for settlement.' });
+      return;
+    }
+
+    const mergedItems: OrderItem[] = targetOrders.flatMap((o) => o.items);
+    const subtotal = Number(targetOrders.reduce((s, o) => s + o.subtotal, 0).toFixed(2));
+    const deliveryFee = Number(targetOrders.reduce((s, o) => s + (o.deliveryFee || 0), 0).toFixed(2));
+    const discount = Math.max(0, Math.min(subtotal, Number(discountAmount) || 0));
+    const taxable = Math.max(0, subtotal - discount);
+    const taxPercentage = vendor.settings.taxPercentage;
+    const taxAmount = Number(((taxable * taxPercentage) / 100).toFixed(2));
+    const total = Number((taxable + taxAmount + deliveryFee).toFixed(2));
+    const now = new Date().toISOString();
+    const primaryOrder = targetOrders[0];
+
+    const bill: Bill = {
+      id: `bill-${Date.now().toString(36)}`,
+      vendorId,
+      billNumber: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      orderType: primaryOrder.orderType,
+      tableId: tableId || primaryOrder.tableId,
+      tableNumber: primaryOrder.tableNumber,
+      deliveryAddress: primaryOrder.deliveryAddress,
+      deliveryFee,
+      orderIds: targetOrders.map((o) => o.id),
+      customerName: primaryOrder.customerName,
+      customerPhone: primaryOrder.customerPhone,
+      customerEmail: primaryOrder.customerEmail,
+      items: mergedItems,
+      subtotal,
+      discountAmount: discount,
+      taxPercentage,
+      taxAmount,
+      total,
+      paymentMode: paymentMode || 'upi',
+      splitDetails: paymentMode === 'split' ? splitDetails : undefined,
+      vendorSnapshot: {
+        restaurantName: vendor.settings.restaurantName,
+        address: vendor.settings.address,
+        gstin: vendor.settings.gstin,
+        phone: vendor.settings.phone,
+        currencySymbol: vendor.settings.currencySymbol,
+      },
+      createdAt: now,
+    };
+
+    await addBill(bill);
+
+    for (const ord of targetOrders) {
+      const updatedOrder = await updateOrder(vendorId, ord.id, (o) => ({
+        ...o,
+        status: 'completed',
+        paymentStatus: 'paid',
+        paymentMode: bill.paymentMode,
+        splitDetails: bill.splitDetails,
+        billId: bill.id,
+        updatedAt: now,
+      }));
+      if (updatedOrder) {
+        broadcastEvent(
+          { type: 'order:updated', vendorId, orderId: updatedOrder.id, payload: updatedOrder },
+          [`vendor:${vendorId}`, `order:${updatedOrder.id}`]
+        );
+      }
+    }
+
+    const resolvedTableId = tableId || primaryOrder.tableId;
+    if (resolvedTableId) {
+      const remaining = (await listOrders(vendorId)).filter(
+        (o) =>
+          o.tableId === resolvedTableId &&
+          o.paymentStatus !== 'paid' &&
+          o.status !== 'cancelled'
+      );
+      const updatedTable = await updateTable(vendorId, resolvedTableId, (t) => ({
+        ...t,
+        status: remaining.length > 0 ? 'occupied' : 'vacant',
+        activeOrderIds: remaining.map((o) => o.id),
+      }));
+      if (updatedTable) {
+        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      }
+    }
+
+    // Dispatch Digital Invoice notification if contact exists and channel enabled
+    const vars = {
+      customerName: bill.customerName,
+      billNumber: bill.billNumber,
+      orderNumber: targetOrders.map((o) => o.orderNumber).join(', '),
+      total: `${vendor.settings.currencySymbol}${bill.total.toFixed(2)}`,
+      paymentMode: bill.paymentMode.toUpperCase(),
+    };
+    if (bill.customerPhone) {
+      await dispatchVendorNotification({
+        vendor,
+        channel: 'whatsapp',
+        recipient: bill.customerPhone,
+        templateKey: 'digital_invoice',
+        variables: vars,
+        customMessage: `Thank you for dining at ${vendor.settings.restaurantName}, ${bill.customerName}! Digital Receipt ${bill.billNumber} · Total Paid: ${vars.total} (${vars.paymentMode}).`,
+      });
+    }
+    if (bill.customerEmail) {
+      await dispatchVendorNotification({
+        vendor,
+        channel: 'email',
+        recipient: bill.customerEmail,
+        templateKey: 'digital_invoice',
+        variables: vars,
+      });
+    }
+
+    broadcastEvent({ type: 'bill:created', vendorId, payload: bill }, [`vendor:${vendorId}`]);
+    res.status(201).json({ bill });
+  });
+
+  // --- CRM & Campaigns ---
+  app.get('/api/vendor/customers', requireVendorModule('crm'), async (req: AuthedRequest, res) => {
+    const customers = await listCustomers(req.authUser!.vendorId!);
+    res.json({ customers });
+  });
+
+  app.post('/api/vendor/campaigns', requireVendor, async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const vendor = (await getVendorById(vendorId))!;
+    // Allow trigger from either Campaigns module or CRM 1-click promo
+    if (!vendor.entitlements.sidebarModules.campaigns && !vendor.entitlements.sidebarModules.crm) {
+      res.status(403).json({ error: 'Campaigns and CRM modules are disabled for this vendor.' });
+      return;
+    }
+
+    const { title, channel, targetTag, subject, message, customerIds } = req.body as {
+      title?: string;
+      channel?: 'whatsapp' | 'email';
+      targetTag?: 'all' | 'VIP' | 'Repeat' | 'New';
+      subject?: string;
+      message?: string;
+      customerIds?: string[];
+    };
+
+    if (!title?.trim() || !message?.trim() || (channel !== 'whatsapp' && channel !== 'email')) {
+      res.status(400).json({ error: 'Campaign title, channel, and message are required.' });
+      return;
+    }
+
+    const adminAllowed =
+      channel === 'whatsapp' ? vendor.entitlements.whatsappAlerts : vendor.entitlements.emailAlerts;
+    if (!adminAllowed) {
+      res.status(403).json({
+        error: `${channel === 'whatsapp' ? 'WhatsApp' : 'Email'} channel is disabled by Super Admin. Contact Admin to activate.`,
+      });
+      return;
+    }
+
+    const allCustomers = await listCustomers(vendorId);
+    const recipients = allCustomers.filter((c) => {
+      if (Array.isArray(customerIds) && customerIds.length > 0) {
+        return customerIds.includes(c.id);
+      }
+      if (!targetTag || targetTag === 'all') return true;
+      return c.tags.includes(targetTag);
+    });
+
+    const campaignId = `camp-${Date.now().toString(36)}`;
+    let sentCount = 0;
+    let skippedCount = 0;
+
+    for (const c of recipients) {
+      const contact = channel === 'whatsapp' ? c.phone : c.email;
+      if (!contact) {
+        skippedCount += 1;
+        continue;
+      }
+      const log = await dispatchVendorNotification({
+        vendor,
+        channel,
+        recipient: contact,
+        templateKey: 'promo_campaign',
+        campaignId,
+        customMessage: message,
+        customSubject: subject,
+        variables: {
+          customerName: c.name,
+          restaurantName: vendor.settings.restaurantName,
+        },
+      });
+      if (log?.status === 'sent') sentCount += 1;
+      else skippedCount += 1;
+    }
+
+    const campaign: Campaign = {
+      id: campaignId,
+      vendorId,
+      title: title.trim(),
+      channel,
+      targetTag: targetTag || 'all',
+      subject: subject?.trim(),
+      message: message.trim(),
+      sentCount,
+      skippedCount,
+      createdAt: new Date().toISOString(),
+    };
+
+    await addCampaign(campaign);
+    broadcastEvent({ type: 'campaign:created', vendorId, payload: campaign }, [`vendor:${vendorId}`]);
+    res.status(201).json({ campaign });
+  });
+
+  app.put('/api/vendor/templates/:templateId', requireVendorModule('campaigns'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const { subject, body } = req.body as { subject?: string; body?: string };
+    const updated = await updateNotificationTemplate(vendorId, req.params.templateId, { subject, body });
+    if (!updated) {
+      res.status(404).json({ error: 'Template not found' });
+      return;
+    }
+    res.json({ template: updated });
+  });
+
+  // =========================================================================
+  // PUBLIC QR MENU & LIVE ORDER TRACKER ROUTES (/r/:vendorSlug)
+  // Pre-serialized JSON caches eliminate stringify overhead under 1,000+ RPS
+  // =========================================================================
+  app.get('/api/public/platform', async (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
+    const cached = getPublicPlatformJsonCache();
+    if (cached) {
+      res.type('application/json').send(cached);
+      return;
+    }
+    const platformSettings = await getPlatformSettings();
+    const json = setPublicPlatformJsonCache({ platformSettings });
+    res.type('application/json').send(json);
+  });
+
+  app.get('/api/public/vendors', async (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
+    const cached = getPublicVendorsListJsonCache();
+    if (cached) {
+      res.type('application/json').send(cached);
+      return;
+    }
+    const vendors = await listVendors();
+    const active = vendors.filter((v) => v.status === 'active').map(buildPublicVendorProfile);
+    const json = setPublicVendorsListJsonCache({ vendors: active });
+    res.type('application/json').send(json);
+  });
+
+  app.get('/api/public/vendors/:slug', async (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
+    const cached = getPublicCache(req.params.slug);
+    if (cached) {
+      res.type('application/json').send(cached);
+      return;
+    }
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant storefront not found.' });
+      return;
+    }
+    const [menuItems, tables] = await Promise.all([listMenuItems(vendor.id), listTables(vendor.id)]);
+    const payload = {
+      vendor: buildPublicVendorProfile(vendor),
+      menuItems,
+      tables: tables.map((t) => ({ id: t.id, number: t.number, label: t.label, zone: t.zone })),
+    };
+    const json = setPublicCache(req.params.slug, payload);
+    res.type('application/json').send(json);
+  });
+
+  app.get('/api/public/payment-config', (_req, res) => {
+    res.json(getPublicPaymentCapabilities());
+  });
+
+  app.post('/api/public/vendors/:slug/payment-intent', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({ error: 'This restaurant is currently unavailable for online ordering.' });
+      return;
+    }
+
+    const body = req.body as PublicOrderRequestBody;
+    const { draft, error, status } = await computeVendorOrderDraft(vendor, body);
+    if (!draft) {
+      res.status(status || 400).json({ error: error || 'Invalid order details.' });
+      return;
+    }
+    if (draft.paymentMethod !== 'upi' && draft.paymentMethod !== 'card') {
+      res.status(400).json({ error: 'Cash orders do not require an online payment gateway session.' });
+      return;
+    }
+
+    try {
+      const intent = await createGatewayIntent(vendor, draft);
+      res.status(201).json(intent);
+    } catch (err) {
+      res.status(502).json({ error: (err as Error).message || 'Could not initialize payment gateway.' });
+    }
+  });
+
+  app.post('/api/public/vendors/:slug/payment-verify', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({ error: 'This restaurant is currently unavailable for online ordering.' });
+      return;
+    }
+
+    const payload = req.body as VerifyGatewayPayload;
+    if (!payload?.intentId || !payload?.clientToken) {
+      res.status(400).json({ error: 'Missing payment session credentials.' });
+      return;
+    }
+
+    try {
+      const result = await verifyAndFinalizeGatewayPayment(vendor, payload);
+      if (!result.order) {
+        res.status(result.status || 400).json({ error: result.error || 'Payment verification failed.' });
+        return;
+      }
+      res.status(201).json({ order: result.order, bill: result.bill });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message || 'Payment verification error.' });
+    }
+  });
+
+  app.post('/api/public/vendors/:slug/orders', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({ error: 'This restaurant is currently unavailable for online ordering.' });
+      return;
+    }
+
+    const body = req.body as PublicOrderRequestBody;
+    const { draft, error, status } = await computeVendorOrderDraft(vendor, body);
+    if (!draft) {
+      res.status(status || 400).json({ error: error || 'Invalid order details.' });
+      return;
+    }
+
+    if (draft.paymentMethod !== 'cash') {
+      res.status(402).json({
+        error: `${draft.paymentMethod.toUpperCase()} orders require payment verification through the payment gateway.`,
+      });
+      return;
+    }
+
+    const { order, bill } = await finalizePublicOrder({
+      vendor,
+      draft,
+      paymentStatus: 'unpaid',
+      paymentGateway: 'cash',
+    });
+
+    res.status(201).json({ order, bill });
+  });
+
+  app.get('/api/public/orders/:orderId', async (req, res) => {
+    const order = await getOrderByIdGlobal(req.params.orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const vendor = await getVendorById(order.vendorId);
+    res.json({
+      order,
+      vendor: vendor ? buildPublicVendorProfile(vendor) : null,
+    });
+  });
+
+  // =========================================================================
+  // SEO CRAWLER ENDPOINTS (robots.txt & dynamic sitemap.xml)
+  // =========================================================================
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    res.type('text/plain').send(
+      `User-agent: *\nAllow: /\nAllow: /r/\nDisallow: /admin/\nDisallow: /vendor/\nSitemap: ${baseUrl}/sitemap.xml\n`
+    );
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const vendors = await listVendors();
+    const urls = [
+      { loc: `${baseUrl}/`, lastmod: new Date().toISOString() },
+      ...vendors
+        .filter((v) => v.status === 'active' && (v.settings.seo?.robotsIndex ?? true))
+        .map((v) => ({
+          loc: `${baseUrl}/r/${v.slug}`,
+          lastmod: v.updatedAt || new Date().toISOString(),
+        })),
+    ];
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
+      .map(
+        (u) =>
+          `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${u.lastmod}</lastmod>\n    <changefreq>daily</changefreq>\n  </url>`
+      )
+      .join('\n')}\n</urlset>`;
+    res.type('application/xml').send(xml);
+  });
+
+  // =========================================================================
+  // VITE DEV / PRODUCTION STATIC HOSTING
+  // =========================================================================
+  const server = http.createServer(app);
+  attachWebSocketServer(server);
+
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(
+      express.static(distDir, {
+        maxAge: '365d',
+        immutable: true,
+        index: false,
+      })
+    );
+    app.get('/{*path}', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    // Serve local dish/hero images with browser cache in dev so pages don't re-fetch 5MB on every route
+    app.use(
+      '/src/assets/images',
+      express.static(path.resolve(process.cwd(), 'src/assets/images'), {
+        maxAge: '7d',
+      })
+    );
+    app.use(
+      '/assets',
+      express.static(path.resolve(process.cwd(), 'public/assets'), {
+        maxAge: '7d',
+      })
+    );
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`TableCraft server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start TableCraft server:', err);
+  process.exit(1);
+});

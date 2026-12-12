@@ -1,0 +1,958 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Clock,
+  Edit3,
+  Eye,
+  FolderPlus,
+  Plus,
+  Search,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import VendorLayout from './VendorLayout';
+import { useAuth } from '../../context/AuthContext';
+import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
+import { DishVisual } from '../../components/BrandMark';
+import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
+import type { DietaryType, MenuItem, MenuModifier } from '../../shared/types';
+
+const IMAGE_PRESETS = [
+  { label: 'No Photo (Clean Typographic Card)', url: '' },
+  { label: 'Truffle Tagliatelle', url: '/src/assets/images/dish_truffle_pasta_1796549761106.jpg' },
+  { label: 'Wood-Fired Pizza', url: '/src/assets/images/dish_woodfire_pizza_1796549762097.jpg' },
+  { label: 'Double Smash Burger', url: '/src/assets/images/dish_smash_burger_1796549761486.jpg' },
+  { label: 'Ceremonial Matcha & Croissant', url: '/src/assets/images/dish_matcha_latte_1796549760961.jpg' },
+];
+
+const DIETARY_LABELS: Record<DietaryType, string> = {
+  veg: 'Vegetarian',
+  non_veg: 'Non-Veg',
+  vegan: 'Vegan',
+  gluten_free: 'Gluten Free',
+};
+
+export default function VendorMenuPage() {
+  const { apiFetch } = useAuth();
+  const { vendor, menuItems, reload } = useVendorWorkspace();
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+
+  // Separate Category Management state
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [categoryFeedback, setCategoryFeedback] = useState('');
+  const [categoryError, setCategoryError] = useState('');
+  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState<string | null>(null);
+  const [deletingCategory, setDeletingCategory] = useState(false);
+
+  // View Dish Details Modal
+  const [viewDish, setViewDish] = useState<MenuItem | null>(null);
+
+  // Delete Dish Confirmation Modal
+  const [deleteDishTarget, setDeleteDishTarget] = useState<MenuItem | null>(null);
+  const [deletingDish, setDeletingDish] = useState(false);
+
+  // Add / Edit Dish Drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editing, setEditing] = useState<MenuItem | null>(null);
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('');
+  const [useCustomCategory, setUseCustomCategory] = useState(false);
+  const [customCategory, setCustomCategory] = useState('');
+  const [description, setDescription] = useState('');
+  const [price, setPrice] = useState(250);
+  const [dietary, setDietary] = useState<DietaryType>('veg');
+  const [prepTimeMins, setPrepTimeMins] = useState(10);
+  const [imageUrl, setImageUrl] = useState('');
+  const [available, setAvailable] = useState(true);
+  const [modifiers, setModifiers] = useState<MenuModifier[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  const categories = useMemo(() => {
+    const saved = vendor?.settings.menuCategories || [];
+    const fromDishes = menuItems.map((m) => m.category.trim()).filter(Boolean);
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const c of [...saved, ...fromDishes]) {
+      const norm = c.trim();
+      if (!norm) continue;
+      const lower = norm.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        combined.push(norm);
+      }
+    }
+    return combined;
+  }, [vendor?.settings.menuCategories, menuItems]);
+
+  const categoryCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of menuItems) {
+      const c = item.category.trim();
+      map.set(c, (map.get(c) || 0) + 1);
+    }
+    return map;
+  }, [menuItems]);
+
+  if (!vendor) return null;
+  const cur = vendor.settings.currencySymbol;
+
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    setCategoryError('');
+    setCategoryFeedback('');
+    setAddingCategory(true);
+    try {
+      await apiFetch('/api/vendor/categories', {
+        method: 'POST',
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setNewCategoryName('');
+      setCategoryFeedback(`Category "${trimmed}" added.`);
+      await reload();
+    } catch (err) {
+      setCategoryError((err as Error).message);
+    } finally {
+      setAddingCategory(false);
+    }
+  };
+
+  const handleConfirmDeleteCategory = async () => {
+    if (!deleteCategoryTarget) return;
+    setDeletingCategory(true);
+    setCategoryError('');
+    try {
+      await apiFetch(`/api/vendor/categories/${encodeURIComponent(deleteCategoryTarget)}`, {
+        method: 'DELETE',
+      });
+      if (categoryFilter === deleteCategoryTarget) {
+        setCategoryFilter('all');
+      }
+      setCategoryFeedback(`Category "${deleteCategoryTarget}" removed.`);
+      setDeleteCategoryTarget(null);
+      await reload();
+    } catch (err) {
+      setCategoryError((err as Error).message);
+      setDeleteCategoryTarget(null);
+    } finally {
+      setDeletingCategory(false);
+    }
+  };
+
+  const openNew = () => {
+    setEditing(null);
+    setName('');
+    setCategory(categories[0] || '');
+    setUseCustomCategory(categories.length === 0);
+    setCustomCategory(categories.length === 0 ? 'Signature Dishes' : '');
+    setDescription('');
+    setPrice(320);
+    setDietary('veg');
+    setPrepTimeMins(10);
+    setImageUrl('');
+    setAvailable(true);
+    setModifiers([]);
+    setDrawerOpen(true);
+  };
+
+  const openEdit = (item: MenuItem) => {
+    setEditing(item);
+    setName(item.name);
+    const inList = categories.some((c) => c.toLowerCase() === item.category.trim().toLowerCase());
+    setCategory(item.category);
+    setUseCustomCategory(!inList);
+    setCustomCategory(!inList ? item.category : '');
+    setDescription(item.description);
+    setPrice(item.price);
+    setDietary(item.dietary);
+    setPrepTimeMins(item.prepTimeMins);
+    setImageUrl(item.imageUrl);
+    setAvailable(item.available);
+    setModifiers(item.modifiers.map((m) => ({ ...m })));
+    setDrawerOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalCategory = (useCustomCategory ? customCategory : category).trim();
+    if (!finalCategory) return;
+    setSaving(true);
+    try {
+      const payload = {
+        name,
+        category: finalCategory,
+        description,
+        price: Number(price),
+        dietary,
+        prepTimeMins: Number(prepTimeMins),
+        imageUrl,
+        available,
+        modifiers,
+      };
+      if (editing) {
+        await apiFetch(`/api/vendor/menu/${editing.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiFetch('/api/vendor/menu', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+      setDrawerOpen(false);
+      await reload();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleAvailability = async (item: MenuItem) => {
+    await apiFetch(`/api/vendor/menu/${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ available: !item.available }),
+    });
+  };
+
+  const handleConfirmDeleteDish = async () => {
+    if (!deleteDishTarget) return;
+    setDeletingDish(true);
+    try {
+      await apiFetch(`/api/vendor/menu/${deleteDishTarget.id}`, { method: 'DELETE' });
+      if (viewDish?.id === deleteDishTarget.id) {
+        setViewDish(null);
+      }
+      setDeleteDishTarget(null);
+    } finally {
+      setDeletingDish(false);
+    }
+  };
+
+  const filtered = menuItems.filter((m) => {
+    const matchCat = categoryFilter === 'all' || m.category === categoryFilter;
+    const matchQ =
+      !search.trim() ||
+      m.name.toLowerCase().includes(search.trim().toLowerCase()) ||
+      m.category.toLowerCase().includes(search.trim().toLowerCase());
+    return matchCat && matchQ;
+  });
+
+  return (
+    <VendorLayout moduleKey="menu" title="Menu Management">
+      <div className="space-y-6">
+        {/* Separate Category Management Card */}
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-950 flex items-center gap-2">
+                <Tag className="w-4 h-4 text-slate-700" />
+                Menu Categories
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Add and organize categories separately. Saved categories automatically populate the Dish Category dropdown.
+              </p>
+            </div>
+
+            <form onSubmit={handleAddCategory} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <input
+                type="text"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                placeholder="e.g., Starters, Wood-Fired Pizza, Desserts..."
+                className="w-full sm:w-64 px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+              <button
+                type="submit"
+                disabled={addingCategory || !newCategoryName.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                {addingCategory ? 'Adding...' : 'Add Category'}
+              </button>
+            </form>
+          </div>
+
+          {(categoryError || categoryFeedback) && (
+            <div
+              className={`px-3.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 ${
+                categoryError
+                  ? 'bg-red-50 border border-red-200 text-red-700'
+                  : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              }`}
+            >
+              <span>{categoryError || categoryFeedback}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryError('');
+                  setCategoryFeedback('');
+                }}
+                className="p-0.5 hover:opacity-70 cursor-pointer"
+                aria-label="Dismiss category notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                categoryFilter === 'all'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <span>All Dishes</span>
+              <span className="font-mono text-[11px] opacity-75">({menuItems.length})</span>
+            </button>
+
+            {categories.map((cat) => {
+              const count = categoryCounts.get(cat) || 0;
+              const active = categoryFilter === cat;
+              return (
+                <div
+                  key={cat}
+                  className={`inline-flex items-center rounded-lg border text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter(active ? 'all' : cat)}
+                    className="pl-3 pr-2 py-1.5 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>{cat}</span>
+                    <span className="font-mono text-[11px] opacity-75">({count})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteCategoryTarget(cat)}
+                    title={`Delete category ${cat}`}
+                    aria-label={`Delete category ${cat}`}
+                    className={`pr-2 pl-1 py-1.5 rounded-r-lg cursor-pointer transition-colors ${
+                      active
+                        ? 'text-slate-300 hover:text-red-300'
+                        : 'text-slate-400 hover:text-red-600'
+                    }`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {categories.length === 0 && (
+              <span className="text-xs text-slate-400">No categories yet — add one above to start organizing dishes.</span>
+            )}
+          </div>
+        </section>
+
+        {/* Dish Toolbar + Grid/Table View Switcher */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search dishes..."
+                className="pl-9 pr-4 py-2 rounded-lg border border-slate-300 bg-white text-sm w-60"
+              />
+            </div>
+
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+            >
+              <option value="all">All Categories</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ViewToggle mode={viewMode} onChange={setViewMode} />
+            <button
+              type="button"
+              onClick={openNew}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-white text-sm font-medium cursor-pointer whitespace-nowrap shrink-0"
+              style={{ backgroundColor: vendor.settings.primaryColor }}
+            >
+              <Plus className="w-4 h-4" />
+              Add Dish
+            </button>
+          </div>
+        </div>
+
+        {/* Dishes View: Grid Cards vs Structured Table */}
+        {filtered.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+            No dishes match your search or selected category.
+          </div>
+        ) : viewMode === 'grid' ? (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {filtered.map((item) => (
+              <div
+                key={item.id}
+                className={`bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between ${
+                  !item.available ? 'opacity-70' : ''
+                }`}
+              >
+                <div>
+                  <div className="h-40 bg-slate-100 relative overflow-hidden">
+                    <DishVisual
+                      name={item.name}
+                      imageUrl={item.imageUrl}
+                      category={item.category}
+                      accentColor={vendor.settings.primaryColor}
+                    />
+                  </div>
+                  <div className="p-4 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="font-display font-bold text-slate-950 text-base">{item.name}</h3>
+                      <span className="font-mono font-bold text-slate-950 text-sm shrink-0 tabular-nums">
+                        {cur}
+                        {item.price}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {item.category} · {DIETARY_LABELS[item.dietary]} · {item.prepTimeMins} min
+                    </p>
+                    <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
+                    {item.modifiers.length > 0 && (
+                      <p className="text-[11px] text-slate-500 pt-1">
+                        Add-ons: {item.modifiers.map((m) => m.name).join(', ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-2 bg-slate-50/70">
+                  <button
+                    type="button"
+                    onClick={() => toggleAvailability(item)}
+                    className={`text-xs font-semibold px-2.5 py-1 rounded cursor-pointer ${
+                      item.available
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {item.available ? 'In Stock' : 'Sold Out'}
+                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setViewDish(item)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      aria-label={`View ${item.name}`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEdit(item)}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      aria-label={`Edit ${item.name}`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteDishTarget(item)}
+                      className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                      aria-label={`Delete ${item.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-3 px-4">Dish</th>
+                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4">Dietary</th>
+                    <th className="py-3 px-4">Prep</th>
+                    <th className="py-3 px-4">Price</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filtered.map((item) => (
+                    <tr
+                      key={item.id}
+                      className={`hover:bg-slate-50/80 transition-colors ${!item.available ? 'opacity-70' : ''}`}
+                    >
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-12 h-10 rounded-lg overflow-hidden bg-slate-100 shrink-0">
+                            <DishVisual
+                              name={item.name}
+                              imageUrl={item.imageUrl}
+                              category={item.category}
+                              accentColor={vendor.settings.primaryColor}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-950 truncate max-w-[220px]">{item.name}</p>
+                            <p className="text-xs text-slate-500 truncate max-w-[240px]">
+                              {item.description || 'No description'}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium text-slate-700">{item.category}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600">{DIETARY_LABELS[item.dietary]}</td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600">{item.prepTimeMins} min</td>
+                      <td className="py-3 px-4 font-mono font-bold text-slate-950 tabular-nums">
+                        {cur}
+                        {item.price}
+                      </td>
+                      <td className="py-3 px-4">
+                        <button
+                          type="button"
+                          onClick={() => toggleAvailability(item)}
+                          className={`text-xs font-semibold px-2.5 py-1 rounded cursor-pointer ${
+                            item.available
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {item.available ? 'In Stock' : 'Sold Out'}
+                        </button>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setViewDish(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteDishTarget(item)}
+                            className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                            aria-label={`Delete ${item.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* View Dish Details Modal Popup */}
+      {viewDish && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setViewDish(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
+          >
+            <div className="relative h-52 bg-slate-100 shrink-0">
+              <DishVisual
+                name={viewDish.name}
+                imageUrl={viewDish.imageUrl}
+                category={viewDish.category}
+                accentColor={vendor.settings.primaryColor}
+              />
+              <button
+                type="button"
+                onClick={() => setViewDish(null)}
+                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/95 border border-slate-200 text-slate-700 hover:bg-white flex items-center justify-center shadow-sm cursor-pointer"
+                aria-label="Close dish details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <span
+                className={`absolute bottom-3 left-3 px-2.5 py-1 rounded-md text-xs font-semibold shadow-xs ${
+                  viewDish.available
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-800 text-white'
+                }`}
+              >
+                {viewDish.available ? 'In Stock' : 'Sold Out'}
+              </span>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <span className="inline-block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    {viewDish.category}
+                  </span>
+                  <h2 className="font-display text-xl font-bold text-slate-950 mt-0.5">{viewDish.name}</h2>
+                </div>
+                <span className="font-mono text-xl font-bold text-slate-950 tabular-nums shrink-0">
+                  {cur}
+                  {viewDish.price}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                <span className="px-2.5 py-1 rounded-md bg-slate-100 font-medium text-slate-800">
+                  {DIETARY_LABELS[viewDish.dietary]}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 font-medium text-slate-800">
+                  <Clock className="w-3.5 h-3.5" />
+                  {viewDish.prepTimeMins} mins prep
+                </span>
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold text-slate-700 mb-1">Description</p>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  {viewDish.description || 'No description provided for this dish.'}
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200">
+                <p className="text-xs font-semibold text-slate-700 mb-2">
+                  Add-ons &amp; Modifiers ({viewDish.modifiers.length})
+                </p>
+                {viewDish.modifiers.length === 0 ? (
+                  <p className="text-xs text-slate-400">No optional add-ons configured.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {viewDish.modifiers.map((mod) => (
+                      <div
+                        key={mod.id}
+                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                      >
+                        <span className="font-medium text-slate-800">{mod.name}</span>
+                        <span className="font-mono font-semibold text-slate-950">
+                          +{cur}
+                          {mod.price}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDeleteDishTarget(viewDish)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-white text-xs font-semibold text-red-600 hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Dish
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViewDish(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewDish;
+                    setViewDish(null);
+                    openEdit(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Dish
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Dish Slide-Over Drawer */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex justify-end">
+          <div className="w-full max-w-lg bg-white h-full border-l border-slate-200 flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">
+                {editing ? `Edit ${editing.name}` : 'Add Menu Dish'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Dish Name</label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
+                  <select
+                    value={useCustomCategory ? '__new__' : category}
+                    onChange={(e) => {
+                      if (e.target.value === '__new__') {
+                        setUseCustomCategory(true);
+                        setCustomCategory('');
+                      } else {
+                        setUseCustomCategory(false);
+                        setCategory(e.target.value);
+                      }
+                    }}
+                    required={!useCustomCategory}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                  >
+                    {categories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                    <option value="__new__">+ Create New Category...</option>
+                  </select>
+                  {useCustomCategory && (
+                    <input
+                      type="text"
+                      required
+                      value={customCategory}
+                      onChange={(e) => setCustomCategory(e.target.value)}
+                      placeholder="New category name"
+                      className="w-full mt-2 px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Price ({cur})</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={price}
+                    onChange={(e) => setPrice(Number(e.target.value) || 0)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Dietary Tag</label>
+                  <select
+                    value={dietary}
+                    onChange={(e) => setDietary(e.target.value as DietaryType)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="veg">Veg</option>
+                    <option value="non_veg">Non-Veg</option>
+                    <option value="vegan">Vegan</option>
+                    <option value="gluten_free">Gluten Free</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Prep Time (mins)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={prepTimeMins}
+                    onChange={(e) => setPrepTimeMins(Number(e.target.value) || 10)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Dish Image Preset or URL</label>
+                <select
+                  value={IMAGE_PRESETS.some((p) => p.url === imageUrl) ? imageUrl : 'custom'}
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') setImageUrl(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white mb-2"
+                >
+                  {IMAGE_PRESETS.map((p) => (
+                    <option key={p.label} value={p.url}>
+                      {p.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom Image URL</option>
+                </select>
+                <input
+                  type="text"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="/src/assets/images/..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
+                />
+              </div>
+
+              {/* Modifiers Builder */}
+              <div className="pt-2 border-t border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-800">Add-ons &amp; Modifiers</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setModifiers((prev) => [
+                        ...prev,
+                        { id: `mod-${Date.now()}`, name: '', price: 50 },
+                      ])
+                    }
+                    className="text-xs font-medium text-slate-900 hover:underline cursor-pointer"
+                  >
+                    + Add Option
+                  </button>
+                </div>
+                {modifiers.map((m, idx) => (
+                  <div key={m.id} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      placeholder="Option name"
+                      value={m.name}
+                      onChange={(e) =>
+                        setModifiers((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
+                        )
+                      }
+                      className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={m.price}
+                      onChange={(e) =>
+                        setModifiers((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, price: Number(e.target.value) || 0 } : x))
+                        )
+                      }
+                      className="w-20 px-2.5 py-1.5 rounded border border-slate-300 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setModifiers((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1 text-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={available}
+                  onChange={(e) => setAvailable(e.target.checked)}
+                  className="w-4 h-4 accent-slate-900"
+                />
+                Available for ordering
+              </label>
+
+              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium cursor-pointer"
+                >
+                  {saving ? 'Saving...' : 'Save Dish'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Dish Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(deleteDishTarget)}
+        title="Delete Menu Dish"
+        itemName={deleteDishTarget?.name}
+        description="This dish will be permanently removed from your live digital menu and POS billing."
+        confirmLabel="Delete Dish"
+        deleting={deletingDish}
+        onCancel={() => setDeleteDishTarget(null)}
+        onConfirm={handleConfirmDeleteDish}
+      />
+
+      {/* Delete Category Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(deleteCategoryTarget)}
+        title="Delete Category"
+        itemName={deleteCategoryTarget || undefined}
+        description={
+          deleteCategoryTarget && (categoryCounts.get(deleteCategoryTarget) || 0) > 0
+            ? `${categoryCounts.get(deleteCategoryTarget)} dish(es) currently use this category and will be reassigned to another category.`
+            : 'This empty category will be permanently removed from your menu list.'
+        }
+        confirmLabel="Delete Category"
+        deleting={deletingCategory}
+        onCancel={() => setDeleteCategoryTarget(null)}
+        onConfirm={handleConfirmDeleteCategory}
+      />
+    </VendorLayout>
+  );
+}
