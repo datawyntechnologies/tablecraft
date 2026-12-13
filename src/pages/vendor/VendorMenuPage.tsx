@@ -8,6 +8,7 @@ import {
   Search,
   Tag,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import VendorLayout from './VendorLayout';
@@ -65,8 +66,11 @@ export default function VendorMenuPage() {
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState(250);
   const [dietary, setDietary] = useState<DietaryType>('veg');
+  const [dietaryTags, setDietaryTags] = useState<string[]>([]);
+  const [newDietaryTag, setNewDietaryTag] = useState('');
   const [prepTimeMins, setPrepTimeMins] = useState(10);
   const [imageUrl, setImageUrl] = useState('');
+  const [imageError, setImageError] = useState('');
   const [available, setAvailable] = useState(true);
   const [modifiers, setModifiers] = useState<MenuModifier[]>([]);
   const [saving, setSaving] = useState(false);
@@ -153,8 +157,11 @@ export default function VendorMenuPage() {
     setDescription('');
     setPrice(320);
     setDietary('veg');
+    setDietaryTags([]);
+    setNewDietaryTag('');
     setPrepTimeMins(10);
     setImageUrl('');
+    setImageError('');
     setAvailable(true);
     setModifiers([]);
     setDrawerOpen(true);
@@ -170,8 +177,11 @@ export default function VendorMenuPage() {
     setDescription(item.description);
     setPrice(item.price);
     setDietary(item.dietary);
+    setDietaryTags([...(item.dietaryTags || [])]);
+    setNewDietaryTag('');
     setPrepTimeMins(item.prepTimeMins);
     setImageUrl(item.imageUrl);
+    setImageError('');
     setAvailable(item.available);
     setModifiers(item.modifiers.map((m) => ({ ...m })));
     setDrawerOpen(true);
@@ -189,6 +199,7 @@ export default function VendorMenuPage() {
         description,
         price: Number(price),
         dietary,
+        dietaryTags,
         prepTimeMins: Number(prepTimeMins),
         imageUrl,
         available,
@@ -210,6 +221,33 @@ export default function VendorMenuPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const addDietaryTag = () => {
+    const tag = newDietaryTag.trim().slice(0, 40);
+    if (!tag) return;
+    setDietaryTags((prev) =>
+      prev.some((t) => t.toLowerCase() === tag.toLowerCase()) ? prev : [...prev, tag]
+    );
+    setNewDietaryTag('');
+  };
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImageError('');
+    if (file.size > 2_000_000) {
+      setImageError('Image must be under 2 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImageUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const toggleAvailability = async (item: MenuItem) => {
@@ -434,6 +472,18 @@ export default function VendorMenuPage() {
                       {item.category} · {DIETARY_LABELS[item.dietary]} · {item.prepTimeMins} min
                     </p>
                     <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
+                    {item.dietaryTags && item.dietaryTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {item.dietaryTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-600"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {item.modifiers.length > 0 && (
                       <p className="text-[11px] text-slate-500 pt-1">
                         Add-ons: {item.modifiers.map((m) => m.name).join(', ')}
@@ -525,7 +575,12 @@ export default function VendorMenuPage() {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs font-medium text-slate-700">{item.category}</td>
-                      <td className="py-3 px-4 text-xs text-slate-600">{DIETARY_LABELS[item.dietary]}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600">
+                        {DIETARY_LABELS[item.dietary]}
+                        {item.dietaryTags && item.dietaryTags.length > 0 && (
+                          <span className="text-slate-400"> +{item.dietaryTags.length} tag{item.dietaryTags.length > 1 ? 's' : ''}</span>
+                        )}
+                      </td>
                       <td className="py-3 px-4 font-mono text-xs text-slate-600">{item.prepTimeMins} min</td>
                       <td className="py-3 px-4 font-mono font-bold text-slate-950 tabular-nums">
                         {cur}
@@ -641,6 +696,14 @@ export default function VendorMenuPage() {
                   <Clock className="w-3.5 h-3.5" />
                   {viewDish.prepTimeMins} mins prep
                 </span>
+                {(viewDish.dietaryTags || []).map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 font-medium text-slate-700"
+                  >
+                    {tag}
+                  </span>
+                ))}
               </div>
 
               <div>
@@ -810,6 +873,54 @@ export default function VendorMenuPage() {
                 </div>
               </div>
               <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Custom Dietary Tags <span className="text-slate-400 font-normal">(e.g. Spicy, Nut-Free, Contains Dairy)</span>
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newDietaryTag}
+                    onChange={(e) => setNewDietaryTag(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addDietaryTag();
+                      }
+                    }}
+                    placeholder="Type a tag and press Enter"
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={addDietaryTag}
+                    disabled={!newDietaryTag.trim()}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    Add Tag
+                  </button>
+                </div>
+                {dietaryTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {dietaryTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700"
+                      >
+                        {tag}
+                        <button
+                          type="button"
+                          onClick={() => setDietaryTags((prev) => prev.filter((t) => t !== tag))}
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          aria-label={`Remove tag ${tag}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Description</label>
                 <textarea
                   rows={2}
@@ -834,13 +945,31 @@ export default function VendorMenuPage() {
                   ))}
                   <option value="custom">Custom Image URL</option>
                 </select>
-                <input
-                  type="text"
-                  value={imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
-                  placeholder="/src/assets/images/..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                    placeholder="/src/assets/images/... or https://..."
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-xs font-medium cursor-pointer hover:bg-slate-100 shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload
+                    <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                  </label>
+                </div>
+                {imageError && <p className="text-xs text-red-600 mt-1.5">{imageError}</p>}
+                {imageUrl && (
+                  <div className="mt-2 h-24 rounded-lg overflow-hidden bg-slate-100 border border-slate-200">
+                    <DishVisual
+                      name={name || 'Dish'}
+                      imageUrl={imageUrl}
+                      category={category}
+                      accentColor={vendor.settings.primaryColor}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Modifiers Builder */}

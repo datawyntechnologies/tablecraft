@@ -120,6 +120,23 @@ function isSafeImageUrl(url: string | undefined): boolean {
   }
 }
 
+function sanitizeDietaryTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of raw) {
+    if (typeof t !== 'string') continue;
+    const v = t.trim().slice(0, 40);
+    if (!v) continue;
+    const key = v.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(v);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 function isSafeHexColor(value: string | undefined): boolean {
   if (value === undefined) return true;
   return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value.trim());
@@ -1175,6 +1192,7 @@ function configureApp(app: express.Express): void {
       dietary: (['veg', 'non_veg', 'vegan', 'gluten_free'].includes(body.dietary || '')
         ? body.dietary
         : 'veg') as DietaryType,
+      dietaryTags: sanitizeDietaryTags(body.dietaryTags),
       imageUrl: body.imageUrl?.trim() || '',
       available: body.available ?? true,
       prepTimeMins: Math.max(1, Number(body.prepTimeMins) || 10),
@@ -1229,6 +1247,8 @@ function configureApp(app: express.Express): void {
       category: body.category?.trim() || m.category,
       price: typeof body.price === 'number' ? Math.max(0, body.price) : m.price,
       dietary: (body.dietary as DietaryType) || m.dietary,
+      dietaryTags:
+        body.dietaryTags !== undefined ? sanitizeDietaryTags(body.dietaryTags) : m.dietaryTags || [],
       imageUrl: body.imageUrl !== undefined ? body.imageUrl.trim() : m.imageUrl,
       available: body.available !== undefined ? Boolean(body.available) : m.available,
       prepTimeMins: typeof body.prepTimeMins === 'number' ? Math.max(1, body.prepTimeMins) : m.prepTimeMins,

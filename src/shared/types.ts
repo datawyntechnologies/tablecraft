@@ -266,6 +266,7 @@ export interface MenuItem {
   category: string;
   price: number;
   dietary: DietaryType;
+  dietaryTags?: string[];
   imageUrl: string;
   available: boolean;
   prepTimeMins: number;

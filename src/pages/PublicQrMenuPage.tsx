@@ -1362,6 +1362,23 @@ export default function PublicQrMenuPage() {
                         <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 line-clamp-2 leading-relaxed">
                           {dish.description}
                         </p>
+                        {dish.dietaryTags && dish.dietaryTags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {dish.dietaryTags.slice(0, 3).map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-[9px] sm:text-[10px] font-semibold text-stone-600 dark:text-stone-300 border border-stone-200 dark:border-stone-700"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                            {dish.dietaryTags.length > 3 && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-[9px] sm:text-[10px] font-semibold text-stone-500">
+                                +{dish.dietaryTags.length - 3}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <div className="flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-300 pt-0.5">
                           <Star className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />
                           <span className="font-semibold">4.8</span>

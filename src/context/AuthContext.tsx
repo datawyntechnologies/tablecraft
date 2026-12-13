@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiUrl } from '../api';
 import type { AuthSessionUser, Vendor } from '../shared/types';
 
@@ -15,10 +15,75 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const SESSION_STORAGE_KEY = 'tc_auth_session_v1';
+
+interface StoredSession {
+  token: string;
+  user: AuthSessionUser;
+  vendor: Vendor | null;
+}
+
+function readStoredSession(): StoredSession | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredSession;
+    if (!parsed?.token || !parsed?.user) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session: StoredSession | null): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (session) {
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    } else {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<AuthSessionUser | null>(null);
-  const [vendor, setVendor] = useState<Vendor | null>(null);
+  const [initialSession] = useState<StoredSession | null>(readStoredSession);
+  const [token, setToken] = useState<string | null>(initialSession?.token ?? null);
+  const [user, setUser] = useState<AuthSessionUser | null>(initialSession?.user ?? null);
+  const [vendor, setVendor] = useState<Vendor | null>(initialSession?.vendor ?? null);
+
+  // Revalidate the persisted session against the server on reload
+  useEffect(() => {
+    if (!initialSession?.token) return;
+    let cancelled = false;
+    fetch(apiUrl('/api/auth/me'), {
+      headers: { Authorization: `Bearer ${initialSession.token}` },
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          writeStoredSession(null);
+          setToken(null);
+          setUser(null);
+          setVendor(null);
+          return;
+        }
+        const data = (await res.json()) as { user: AuthSessionUser; vendor?: Vendor };
+        setUser(data.user);
+        if (data.vendor) setVendor(data.vendor);
+        writeStoredSession({ token: initialSession.token, user: data.user, vendor: data.vendor ?? null });
+      })
+      .catch(() => {
+        // Network failure: keep the cached session so the dashboard still renders
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const apiFetch = useCallback(
     async <T = unknown,>(url: string, init: RequestInit = {}): Promise<T> => {
@@ -52,6 +117,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     setVendor(null);
+    writeStoredSession({ token: data.token, user: data.user, vendor: null });
     return data.user as AuthSessionUser;
   }, []);
 
@@ -68,6 +134,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     setVendor(data.vendor);
+    writeStoredSession({ token: data.token, user: data.user, vendor: data.vendor });
     return { user: data.user as AuthSessionUser, vendor: data.vendor as Vendor };
   }, []);
 
@@ -75,6 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null);
     setUser(null);
     setVendor(null);
+    writeStoredSession(null);
   }, []);
 
   const setVendorState = useCallback((nextVendor: Vendor) => {
