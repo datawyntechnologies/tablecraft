@@ -323,7 +323,12 @@ export default function PublicQrMenuPage() {
         slug: string;
         status: 'active' | 'suspended';
         settings: PublicVendorProfile['settings'];
-        entitlements: { whatsappAlerts: boolean; emailAlerts: boolean };
+        entitlements: {
+          whatsappAlerts: boolean;
+          emailAlerts: boolean;
+          collectPhone?: boolean;
+          collectEmail?: boolean;
+        };
       };
       setVendor({
         id: updated.id,
@@ -335,6 +340,8 @@ export default function PublicQrMenuPage() {
           email: Boolean(updated.entitlements.emailAlerts && updated.settings.vendorEmailEnabled),
           adminWhatsappEnabled: updated.entitlements.whatsappAlerts,
           adminEmailEnabled: updated.entitlements.emailAlerts,
+          collectPhone: updated.entitlements.collectPhone === true || updated.entitlements.whatsappAlerts,
+          collectEmail: updated.entitlements.collectEmail === true || updated.entitlements.emailAlerts,
         },
       });
     } else if (evt.type === 'menu:updated') {
@@ -550,8 +557,8 @@ export default function PublicQrMenuPage() {
       paymentMethod,
       promoCode: promoEligible ? appliedPromoCode : undefined,
       customerName,
-      customerPhone: customerPhone.trim() || undefined,
-      customerEmail: customerEmail.trim() || undefined,
+      customerPhone: vendor.activeChannels.collectPhone ? customerPhone.trim() || undefined : undefined,
+      customerEmail: vendor.activeChannels.collectEmail ? customerEmail.trim() || undefined : undefined,
       items: cart.map((c) => ({
         menuItemId: c.dish.id,
         qty: c.qty,
@@ -2198,27 +2205,31 @@ export default function PublicQrMenuPage() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium mb-1">Phone Number</label>
-                  <input
-                    type="tel"
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="+91 98..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
-                  />
-                </div>
+                {vendor.activeChannels.collectPhone && (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Phone Number</label>
+                    <input
+                      type="tel"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="+91 98..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                    />
+                  </div>
+                )}
 
-                <div>
-                  <label className="block text-xs font-medium mb-1">Email Address</label>
-                  <input
-                    type="email"
-                    value={customerEmail}
-                    onChange={(e) => setCustomerEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
-                  />
-                </div>
+                {vendor.activeChannels.collectEmail && (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Email Address</label>
+                    <input
+                      type="email"
+                      value={customerEmail}
+                      onChange={(e) => setCustomerEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Itemized Bill Summary */}

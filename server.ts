@@ -212,6 +212,8 @@ function buildPublicVendorProfile(v: Vendor): PublicVendorProfile {
       email: Boolean(v.entitlements.emailAlerts && v.settings.vendorEmailEnabled),
       adminWhatsappEnabled: v.entitlements.whatsappAlerts,
       adminEmailEnabled: v.entitlements.emailAlerts,
+      collectPhone: v.entitlements.collectPhone === true || v.entitlements.whatsappAlerts,
+      collectEmail: v.entitlements.collectEmail === true || v.entitlements.emailAlerts,
     },
   };
 }
@@ -521,6 +523,8 @@ function configureApp(app: express.Express): void {
       password?: string;
       whatsappAlerts?: boolean;
       emailAlerts?: boolean;
+      collectPhone?: boolean;
+      collectEmail?: boolean;
       sidebarModules?: Partial<Record<SidebarModuleKey, boolean>>;
       tableCount?: number;
       logoUrl?: string;
@@ -570,6 +574,8 @@ function configureApp(app: express.Express): void {
       entitlements: {
         whatsappAlerts,
         emailAlerts,
+        collectPhone: body.collectPhone ?? true,
+        collectEmail: body.collectEmail ?? true,
         sidebarModules: allModulesEnabled(body.sidebarModules || {}),
       },
       settings: {
@@ -682,6 +688,8 @@ function configureApp(app: express.Express): void {
       entitlements?: {
         whatsappAlerts?: boolean;
         emailAlerts?: boolean;
+        collectPhone?: boolean;
+        collectEmail?: boolean;
         sidebarModules?: Partial<Record<SidebarModuleKey, boolean>>;
       };
     };
@@ -719,6 +727,8 @@ function configureApp(app: express.Express): void {
         entitlements: {
           whatsappAlerts: body.entitlements?.whatsappAlerts ?? v.entitlements.whatsappAlerts,
           emailAlerts: body.entitlements?.emailAlerts ?? v.entitlements.emailAlerts,
+          collectPhone: body.entitlements?.collectPhone ?? v.entitlements.collectPhone,
+          collectEmail: body.entitlements?.collectEmail ?? v.entitlements.collectEmail,
           sidebarModules: nextModules,
         },
         settings: {

@@ -72,6 +72,8 @@ export default function AdminDashboardPage() {
   const [tableCount, setTableCount] = useState(6);
   const [whatsappAlerts, setWhatsappAlerts] = useState(true);
   const [emailAlerts, setEmailAlerts] = useState(true);
+  const [collectPhone, setCollectPhone] = useState(true);
+  const [collectEmail, setCollectEmail] = useState(true);
   const [sidebarModules, setSidebarModules] = useState<Record<SidebarModuleKey, boolean>>(DEFAULT_MODULES);
   const [logoUrl, setLogoUrl] = useState('');
 
@@ -118,6 +120,8 @@ export default function AdminDashboardPage() {
     setTableCount(6);
     setWhatsappAlerts(true);
     setEmailAlerts(true);
+    setCollectPhone(true);
+    setCollectEmail(true);
     setSidebarModules({ ...DEFAULT_MODULES });
     setLogoUrl('');
     setFormError('');
@@ -135,6 +139,8 @@ export default function AdminDashboardPage() {
     setPassword('');
     setWhatsappAlerts(v.entitlements.whatsappAlerts);
     setEmailAlerts(v.entitlements.emailAlerts);
+    setCollectPhone(v.entitlements.collectPhone ?? true);
+    setCollectEmail(v.entitlements.collectEmail ?? true);
     setSidebarModules({ ...v.entitlements.sidebarModules });
     setLogoUrl(v.settings.logoUrl || '');
     setFormError('');
@@ -161,6 +167,8 @@ export default function AdminDashboardPage() {
             entitlements: {
               whatsappAlerts,
               emailAlerts,
+              collectPhone,
+              collectEmail,
               sidebarModules,
             },
           }),
@@ -180,6 +188,8 @@ export default function AdminDashboardPage() {
             logoUrl,
             whatsappAlerts,
             emailAlerts,
+            collectPhone,
+            collectEmail,
             sidebarModules,
           }),
         });
@@ -737,6 +747,36 @@ export default function AdminDashboardPage() {
                     type="checkbox"
                     checked={emailAlerts}
                     onChange={(e) => setEmailAlerts(e.target.checked)}
+                    className="w-4 h-4 accent-slate-900"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">Collect Customer Phone at Checkout</p>
+                    <p className="text-xs text-slate-500">
+                      Shows the phone field on the customer QR menu. Also auto-enabled when WhatsApp alerts are on
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={collectPhone}
+                    onChange={(e) => setCollectPhone(e.target.checked)}
+                    className="w-4 h-4 accent-slate-900"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">Collect Customer Email at Checkout</p>
+                    <p className="text-xs text-slate-500">
+                      Shows the email field on the customer QR menu. Also auto-enabled when Email alerts are on
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={collectEmail}
+                    onChange={(e) => setCollectEmail(e.target.checked)}
                     className="w-4 h-4 accent-slate-900"
                   />
                 </label>

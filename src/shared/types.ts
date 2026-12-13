@@ -176,6 +176,8 @@ export interface OfferPopupConfig {
 export interface VendorEntitlements {
   whatsappAlerts: boolean;
   emailAlerts: boolean;
+  collectPhone?: boolean;
+  collectEmail?: boolean;
   sidebarModules: Record<SidebarModuleKey, boolean>;
 }
 
@@ -228,6 +230,8 @@ export interface PublicVendorProfile {
     email: boolean;
     adminWhatsappEnabled: boolean;
     adminEmailEnabled: boolean;
+    collectPhone: boolean;
+    collectEmail: boolean;
   };
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bell, Mail, MessageSquare, ShieldCheck } from 'lucide-react';
+import { Bell, Mail, MessageSquare, Phone, ShieldCheck } from 'lucide-react';
 import AdminLayout from './AdminLayout';
 import { useAuth } from '../context/AuthContext';
 import { BrandMark } from '../components/BrandMark';
@@ -47,8 +47,13 @@ export default function AdminRolesPage() {
     }
   };
 
-  const toggleChannel = async (vendor: Vendor, channel: 'whatsappAlerts' | 'emailAlerts') => {
-    const nextVal = !vendor.entitlements[channel];
+  const toggleChannel = async (
+    vendor: Vendor,
+    channel: 'whatsappAlerts' | 'emailAlerts' | 'collectPhone' | 'collectEmail'
+  ) => {
+    const nextVal = channel.startsWith('collect')
+      ? !(vendor.entitlements[channel] ?? true)
+      : !vendor.entitlements[channel];
     setSavingKey(`${vendor.id}-${channel}`);
     setFeedback('');
     try {
@@ -61,8 +66,14 @@ export default function AdminRolesPage() {
         }),
       });
       setVendors((prev) => prev.map((v) => (v.id === vendor.id ? data.vendor : v)));
+      const labels: Record<string, string> = {
+        whatsappAlerts: 'WhatsApp alerts',
+        emailAlerts: 'Email alerts',
+        collectPhone: 'Phone collection',
+        collectEmail: 'Email collection',
+      };
       setFeedback(
-        `${vendor.settings.restaurantName}: ${channel === 'whatsappAlerts' ? 'WhatsApp' : 'Email'} alerts turned ${nextVal ? 'ON' : 'OFF'}.`
+        `${vendor.settings.restaurantName}: ${labels[channel]} turned ${nextVal ? 'ON' : 'OFF'}.`
       );
     } finally {
       setSavingKey(null);
@@ -150,6 +161,34 @@ export default function AdminRolesPage() {
                     >
                       <Mail className="w-3.5 h-3.5" />
                       Email Alerts: {v.entitlements.emailAlerts ? 'ON' : 'OFF'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={savingKey === `${v.id}-collectPhone`}
+                      onClick={() => toggleChannel(v, 'collectPhone')}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        (v.entitlements.collectPhone ?? true) || v.entitlements.whatsappAlerts
+                          ? 'bg-sky-50 border-sky-200 text-sky-800'
+                          : 'bg-slate-100 border-slate-300 text-slate-600'
+                      }`}
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      Collect Phone: {(v.entitlements.collectPhone ?? true) || v.entitlements.whatsappAlerts ? 'ON' : 'OFF'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={savingKey === `${v.id}-collectEmail`}
+                      onClick={() => toggleChannel(v, 'collectEmail')}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        (v.entitlements.collectEmail ?? true) || v.entitlements.emailAlerts
+                          ? 'bg-sky-50 border-sky-200 text-sky-800'
+                          : 'bg-slate-100 border-slate-300 text-slate-600'
+                      }`}
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Collect Email: {(v.entitlements.collectEmail ?? true) || v.entitlements.emailAlerts ? 'ON' : 'OFF'}
                     </button>
                   </div>
                 </div>
