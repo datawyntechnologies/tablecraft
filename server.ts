@@ -42,8 +42,10 @@ import {
   addOrder,
   addTable,
   addVendor,
+  deleteCustomer,
   deleteMenuItem,
   deleteTable,
+  deleteVendor,
   findSuperAdminByCredential,
   findVendorByCredential,
   getOrderByIdGlobal,
@@ -488,6 +490,7 @@ function configureApp(app: express.Express): void {
       emailAlerts?: boolean;
       sidebarModules?: Partial<Record<SidebarModuleKey, boolean>>;
       tableCount?: number;
+      logoUrl?: string;
     };
 
     if (!body.restaurantName?.trim() || !body.slug?.trim() || !body.loginEmail?.trim() || !body.password) {
@@ -538,7 +541,10 @@ function configureApp(app: express.Express): void {
       },
       settings: {
         restaurantName,
-        logoUrl: '',
+        logoUrl:
+          typeof body.logoUrl === 'string' && isSafeImageUrl(body.logoUrl)
+            ? body.logoUrl.trim()
+            : '',
         tagline: body.tagline?.trim() || 'Freshly prepared dishes & effortless table ordering',
         cuisineType: body.cuisineType?.trim() || 'Modern Dining',
         phone: body.phone?.trim() || '+91 98000 00000',
@@ -639,6 +645,7 @@ function configureApp(app: express.Express): void {
       password?: string;
       cuisineType?: string;
       phone?: string;
+      logoUrl?: string;
       entitlements?: {
         whatsappAlerts?: boolean;
         emailAlerts?: boolean;
@@ -686,6 +693,12 @@ function configureApp(app: express.Express): void {
           restaurantName: body.restaurantName?.trim() || v.settings.restaurantName,
           cuisineType: body.cuisineType?.trim() || v.settings.cuisineType,
           phone: body.phone?.trim() || v.settings.phone,
+          logoUrl:
+            body.logoUrl !== undefined
+              ? typeof body.logoUrl === 'string' && isSafeImageUrl(body.logoUrl)
+                ? body.logoUrl.trim()
+                : ''
+              : v.settings.logoUrl,
         },
         updatedAt: new Date().toISOString(),
       };
@@ -701,6 +714,19 @@ function configureApp(app: express.Express): void {
       ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
     );
     res.json({ vendor: updated });
+  });
+
+  app.delete('/api/admin/vendors/:vendorId', requireSuperAdmin, async (req, res) => {
+    const removed = await deleteVendor(req.params.vendorId);
+    if (!removed) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    broadcastEvent(
+      { type: 'vendor:deleted', vendorId: removed.id, payload: { vendorId: removed.id } },
+      ['admin']
+    );
+    res.json({ deleted: true });
   });
 
   app.get('/api/admin/vendors/:vendorId/tables', requireSuperAdmin, async (req, res) => {
@@ -1692,6 +1718,20 @@ function configureApp(app: express.Express): void {
   app.get('/api/vendor/customers', requireVendorModule('crm'), async (req: AuthedRequest, res) => {
     const customers = await listCustomers(req.authUser!.vendorId!);
     res.json({ customers });
+  });
+
+  app.delete('/api/vendor/customers/:customerId', requireVendorModule('crm'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const ok = await deleteCustomer(vendorId, req.params.customerId);
+    if (!ok) {
+      res.status(404).json({ error: 'Customer not found' });
+      return;
+    }
+    broadcastEvent(
+      { type: 'crm:deleted', vendorId, payload: { customerId: req.params.customerId } },
+      [`vendor:${vendorId}`]
+    );
+    res.json({ deleted: true });
   });
 
   app.post('/api/vendor/campaigns', requireVendor, async (req: AuthedRequest, res) => {

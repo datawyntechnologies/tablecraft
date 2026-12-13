@@ -451,9 +451,11 @@ export interface WsEvent {
     | 'table:updated'
     | 'vendor:updated'
     | 'vendor:created'
+    | 'vendor:deleted'
     | 'menu:updated'
     | 'bill:created'
     | 'crm:updated'
+    | 'crm:deleted'
     | 'notification:logged'
     | 'campaign:created'
     | 'platform:updated';

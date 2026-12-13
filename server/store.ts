@@ -561,6 +561,29 @@ export async function updateVendor(vendorId: string, updater: (v: Vendor) => Ven
   return sanitizeVendor(next);
 }
 
+export async function deleteVendor(vendorId: string): Promise<Vendor | null> {
+  const db = getState();
+  const idx = db.vendors.findIndex((v) => v.id === vendorId);
+  if (idx === -1) return null;
+  const removed = db.vendors[idx];
+
+  db.vendors.splice(idx, 1);
+  db.tables = db.tables.filter((t) => t.vendorId !== vendorId);
+  db.menuItems = db.menuItems.filter((m) => m.vendorId !== vendorId);
+  db.orders = db.orders.filter((o) => o.vendorId !== vendorId);
+  db.bills = db.bills.filter((b) => b.vendorId !== vendorId);
+  db.customers = db.customers.filter((c) => c.vendorId !== vendorId);
+  db.notificationTemplates = db.notificationTemplates.filter((t) => t.vendorId !== vendorId);
+  db.notificationLogs = db.notificationLogs.filter((l) => l.vendorId !== vendorId);
+  db.campaigns = db.campaigns.filter((c) => c.vendorId !== vendorId);
+
+  rebuildIndexes(db);
+  invalidatePublicCache();
+  analyticsCache = null;
+  schedulePersist();
+  return removed;
+}
+
 // =========================================================================
 // TABLES
 // =========================================================================
@@ -767,6 +790,36 @@ export async function addBill(bill: Bill): Promise<Bill> {
 // =========================================================================
 export async function listCustomers(vendorId: string): Promise<Customer[]> {
   return customersByVendor.get(vendorId) || [];
+}
+
+export async function deleteCustomer(vendorId: string, customerId: string): Promise<boolean> {
+  const db = getState();
+  const idx = db.customers.findIndex((c) => c.vendorId === vendorId && c.id === customerId);
+  if (idx === -1) return false;
+  const [removed] = db.customers.splice(idx, 1);
+
+  const keys = [
+    removed.phone ? `${vendorId}:p:${removed.phone.trim()}` : null,
+    removed.email ? `${vendorId}:e:${removed.email.trim().toLowerCase()}` : null,
+    `${vendorId}:n:${removed.name.trim().toLowerCase()}`,
+  ];
+  for (const key of keys) {
+    if (key && customerByLookupKey.get(key) === removed) {
+      customerByLookupKey.delete(key);
+    }
+  }
+
+  const list = customersByVendor.get(vendorId);
+  if (list) {
+    customersByVendor.set(
+      vendorId,
+      list.filter((c) => c.id !== customerId)
+    );
+  }
+
+  analyticsCache = null;
+  schedulePersist();
+  return true;
 }
 
 export async function upsertCustomerFromOrder(order: Order): Promise<Customer> {

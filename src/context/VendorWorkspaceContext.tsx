@@ -359,6 +359,13 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
         scheduleFlush();
         break;
       }
+      case 'crm:deleted': {
+        const p = evt.payload as { customerId?: string };
+        if (p.customerId) {
+          setCustomers((prev) => prev.filter((c) => c.id !== p.customerId));
+        }
+        break;
+      }
       case 'notification:logged': {
         const log = evt.payload as NotificationLog;
         pendingLogsRef.current.set(log.id, log);

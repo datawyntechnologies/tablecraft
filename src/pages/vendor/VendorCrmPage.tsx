@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Mail, MessageSquare, Search, Send, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Mail, MessageSquare, Search, Send, Trash2, X } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
+import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
 import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
 import type { Customer } from '../../shared/types';
 
@@ -21,6 +22,9 @@ export default function VendorCrmPage() {
   const [promoMessage, setPromoMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [statusNote, setStatusNote] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -79,6 +83,21 @@ export default function VendorCrmPage() {
       setStatusNote((err as Error).message);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleDeleteCustomer = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await apiFetch(`/api/vendor/customers/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
+      setStatusNote(`Guest profile for ${deleteTarget.name} deleted.`);
+    } catch (err) {
+      setStatusNote((err as Error).message);
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -211,6 +230,14 @@ export default function VendorCrmPage() {
                               <Mail className="w-3.5 h-3.5" />
                               Email
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(c)}
+                              title="Delete guest profile"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -331,6 +358,14 @@ export default function VendorCrmPage() {
                           <Mail className="w-3.5 h-3.5" />
                           Email
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(c)}
+                          title="Delete guest profile"
+                          className="inline-flex items-center justify-center px-2.5 py-2 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </article>
                   );
@@ -408,6 +443,17 @@ export default function VendorCrmPage() {
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Delete Guest Profile"
+        itemName={deleteTarget?.name}
+        description="This permanently removes the guest profile and its visit/spend history from your CRM. This action cannot be undone."
+        confirmLabel="Delete Guest"
+        deleting={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleDeleteCustomer}
+      />
     </VendorLayout>
   );
 }

@@ -1,0 +1,2 @@
+1. Add delete feature manage vendor page and in the crm  & customer page. and delete want to work with the confirmation modal popup
+2. When creating the vendor page admin can able to add his logo as url or as upload file
