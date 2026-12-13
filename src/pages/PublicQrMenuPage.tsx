@@ -176,6 +176,11 @@ export default function PublicQrMenuPage() {
 
   // Active Live Order Tracker
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
+  const [ratingStars, setRatingStars] = useState(0);
+  const [ratingText, setRatingText] = useState('');
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingError, setRatingError] = useState('');
+  const [ratingDone, setRatingDone] = useState(false);
 
   // Sync URL query params (table, mode, promo) whenever a Table QR is scanned/navigated
   useEffect(() => {
@@ -519,6 +524,42 @@ export default function PublicQrMenuPage() {
         ? `Offer ${clean} applied!`
         : `Offer ${clean} saved — add ${vendor?.settings.currencySymbol || '₹'}${(found.minOrder - cartSubtotal).toFixed(0)} more to unlock.`
     );
+  };
+
+  useEffect(() => {
+    setRatingStars(0);
+    setRatingText('');
+    setRatingError('');
+    setRatingDone(false);
+  }, [trackedOrder?.id]);
+
+  const submitOrderRating = async () => {
+    if (!trackedOrder || ratingStars < 1 || ratingBusy) return;
+    setRatingBusy(true);
+    setRatingError('');
+    try {
+      const res = await fetch(
+        apiUrl(`/api/public/orders/${encodeURIComponent(trackedOrder.id)}/rating`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rating: ratingStars, review: ratingText.trim() || undefined }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRatingError((data as { error?: string }).error || 'Could not submit rating. Please try again.');
+        return;
+      }
+      if ((data as { order?: Order }).order) {
+        setTrackedOrder((data as { order: Order }).order);
+      }
+      setRatingDone(true);
+    } catch {
+      setRatingError('Network error. Please try again.');
+    } finally {
+      setRatingBusy(false);
+    }
   };
 
   const finalizeCheckoutSuccess = (order: Order) => {
@@ -1155,6 +1196,7 @@ export default function PublicQrMenuPage() {
                 This order was cancelled by the restaurant. Please contact {vendor.settings.phone} for assistance.
               </div>
             ) : (
+              <>
               <div className="grid lg:grid-cols-12 gap-6 items-center">
                 {/* Vertical Timeline Stepper */}
                 <div className="lg:col-span-7 space-y-0">
@@ -1236,6 +1278,90 @@ export default function PublicQrMenuPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Post-Delivery Rating & Review */}
+              {trackedOrder.status === 'completed' && (
+                <div className="rounded-2xl border border-amber-200/80 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 p-4 sm:p-5 space-y-3">
+                  {trackedOrder.rating || ratingDone ? (
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                        <CheckCircle2 className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-bold text-stone-950 dark:text-white">
+                          Thanks for your feedback!
+                        </p>
+                        <div className="flex items-center gap-1 mt-0.5">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <Star
+                              key={n}
+                              className={`w-3.5 h-3.5 ${
+                                n <= (trackedOrder.rating || ratingStars)
+                                  ? 'text-amber-500 fill-amber-500'
+                                  : 'text-stone-300 dark:text-stone-600'
+                              }`}
+                            />
+                          ))}
+                          <span className="text-xs font-semibold text-stone-600 dark:text-stone-300 ml-1">
+                            {trackedOrder.rating || ratingStars}/5
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <p className="text-sm font-bold text-stone-950 dark:text-white">
+                          How was your order?
+                        </p>
+                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                          Rate your experience and help us improve.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setRatingStars(n)}
+                            className="p-1 cursor-pointer"
+                            aria-label={`Rate ${n} star${n > 1 ? 's' : ''}`}
+                          >
+                            <Star
+                              className={`w-7 h-7 transition-colors ${
+                                n <= ratingStars
+                                  ? 'text-amber-500 fill-amber-500'
+                                  : 'text-stone-300 dark:text-stone-600 hover:text-amber-400'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={ratingText}
+                        onChange={(e) => setRatingText(e.target.value)}
+                        maxLength={500}
+                        placeholder="Share your experience (optional)"
+                        className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                      />
+                      {ratingError && (
+                        <p className="text-xs text-red-600 dark:text-red-400">{ratingError}</p>
+                      )}
+                      <button
+                        type="button"
+                        disabled={ratingStars < 1 || ratingBusy}
+                        onClick={submitOrderRating}
+                        className="px-5 py-2.5 rounded-xl text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: primary }}
+                      >
+                        {ratingBusy ? 'Submitting...' : 'Submit Review'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              </>
             )}
           </section>
         )}
@@ -1386,9 +1512,16 @@ export default function PublicQrMenuPage() {
                             )}
                           </div>
                         )}
+                        {dish.review && (
+                          <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 italic line-clamp-2 leading-relaxed">
+                            &ldquo;{dish.review}&rdquo;
+                          </p>
+                        )}
                         <div className="flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-300 pt-0.5">
                           <Star className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />
-                          <span className="font-semibold">4.8</span>
+                          <span className="font-semibold">
+                            {dish.rating ? dish.rating.toFixed(1) : '4.8'}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span>{dish.prepTimeMins} mins</span>
                         </div>

@@ -6,6 +6,7 @@ import {
   FolderPlus,
   Plus,
   Search,
+  Star,
   Tag,
   Trash2,
   Upload,
@@ -72,6 +73,8 @@ export default function VendorMenuPage() {
   const [imageUrl, setImageUrl] = useState('');
   const [imageError, setImageError] = useState('');
   const [available, setAvailable] = useState(true);
+  const [rating, setRating] = useState(0);
+  const [review, setReview] = useState('');
   const [modifiers, setModifiers] = useState<MenuModifier[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -163,6 +166,8 @@ export default function VendorMenuPage() {
     setImageUrl('');
     setImageError('');
     setAvailable(true);
+    setRating(0);
+    setReview('');
     setModifiers([]);
     setDrawerOpen(true);
   };
@@ -183,6 +188,8 @@ export default function VendorMenuPage() {
     setImageUrl(item.imageUrl);
     setImageError('');
     setAvailable(item.available);
+    setRating(item.rating || 0);
+    setReview(item.review || '');
     setModifiers(item.modifiers.map((m) => ({ ...m })));
     setDrawerOpen(true);
   };
@@ -203,6 +210,8 @@ export default function VendorMenuPage() {
         prepTimeMins: Number(prepTimeMins),
         imageUrl,
         available,
+        rating,
+        review,
         modifiers,
       };
       if (editing) {
@@ -489,6 +498,19 @@ export default function VendorMenuPage() {
                         Add-ons: {item.modifiers.map((m) => m.name).join(', ')}
                       </p>
                     )}
+                    {item.rating ? (
+                      <div className="flex items-center gap-1 pt-1">
+                        <div className="flex items-center gap-0.5">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <Star
+                              key={n}
+                              className={`w-3 h-3 ${n <= item.rating! ? 'text-amber-500 fill-amber-500' : 'text-slate-300'}`}
+                            />
+                          ))}
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-600">{item.rating}</span>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
 
@@ -713,6 +735,26 @@ export default function VendorMenuPage() {
                 </p>
               </div>
 
+              {viewDish.rating ? (
+                <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200/70">
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-0.5">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <Star
+                          key={n}
+                          className={`w-4 h-4 ${n <= viewDish.rating! ? 'text-amber-500 fill-amber-500' : 'text-amber-200'}`}
+                        />
+                      ))}
+                    </div>
+                    <span className="text-sm font-bold text-slate-900">{viewDish.rating} / 5</span>
+                    <span className="text-[11px] text-slate-500">Restaurant rating</span>
+                  </div>
+                  {viewDish.review && (
+                    <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">&ldquo;{viewDish.review}&rdquo;</p>
+                  )}
+                </div>
+              ) : null}
+
               <div className="pt-3 border-t border-slate-200">
                 <p className="text-xs font-semibold text-slate-700 mb-2">
                   Add-ons &amp; Modifiers ({viewDish.modifiers.length})
@@ -927,6 +969,45 @@ export default function VendorMenuPage() {
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Dish Rating &amp; Review <span className="text-slate-400 font-normal">(shown on the public menu)</span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setRating(rating === n ? 0 : n)}
+                      className="p-1 cursor-pointer"
+                      aria-label={`Rate ${n} star${n > 1 ? 's' : ''}`}
+                    >
+                      <Star
+                        className={`w-6 h-6 transition-colors ${
+                          n <= rating ? 'text-amber-500 fill-amber-500' : 'text-slate-300'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  {rating > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRating(0)}
+                      className="ml-1 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={review}
+                  onChange={(e) => setReview(e.target.value)}
+                  maxLength={500}
+                  placeholder="e.g., Our chef's signature — rich truffle cream sauce."
+                  className="w-full mt-2 px-3 py-2 rounded-lg border border-slate-300 text-sm"
                 />
               </div>
               <div>

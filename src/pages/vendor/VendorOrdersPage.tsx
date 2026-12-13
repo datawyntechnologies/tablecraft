@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { BellRing, Volume2, VolumeX } from 'lucide-react';
+import { BellRing, Star, Trash2, Volume2, VolumeX } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
+import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
 import type { Order, OrderStatus, OrderType } from '../../shared/types';
 
 const NEXT_STATUS: Record<OrderStatus, { next: OrderStatus; label: string } | null> = {
@@ -40,6 +41,8 @@ export default function VendorOrdersPage() {
   const [statusTab, setStatusTab] = useState<'active' | 'completed'>('active');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Order | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   if (!vendor) return null;
   const cur = vendor.settings.currencySymbol;
@@ -53,6 +56,17 @@ export default function VendorOrdersPage() {
       });
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleDeleteOrder = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await apiFetch(`/api/vendor/orders/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -203,6 +217,22 @@ export default function VendorOrdersPage() {
                           })}
                         </span>
                       </div>
+                      {order.rating ? (
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <div className="flex items-center gap-0.5">
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <Star
+                                key={n}
+                                className={`w-3 h-3 ${n <= order.rating! ? 'text-amber-500 fill-amber-500' : 'text-slate-300'}`}
+                              />
+                            ))}
+                          </div>
+                          <span className="font-semibold text-slate-700">{order.rating}/5</span>
+                          {order.review && (
+                            <span className="text-slate-500 truncate">“{order.review}”</span>
+                          )}
+                        </div>
+                      ) : null}
 
                       {order.orderType === 'delivery' && order.deliveryAddress && (
                         <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
@@ -286,6 +316,17 @@ export default function VendorOrdersPage() {
                           </button>
                         )}
                       </div>
+                    )}
+
+                    {!step && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(order)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete Order
+                      </button>
                     )}
                   </div>
                 </article>
@@ -395,7 +436,14 @@ export default function VendorOrdersPage() {
                                 )}
                               </>
                             ) : (
-                              <span className="text-xs text-slate-400">—</span>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(order)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Delete
+                              </button>
                             )}
                           </div>
                         </td>
@@ -408,6 +456,17 @@ export default function VendorOrdersPage() {
           </div>
         )}
       </div>
+
+      <ConfirmDeleteModal
+        open={!!deleteTarget}
+        title="Delete Order"
+        itemName={deleteTarget?.orderNumber}
+        description={`This permanently removes order ${deleteTarget?.orderNumber || ''} and its items from Live Orders & KOT. This cannot be undone.`}
+        confirmLabel="Delete Order"
+        deleting={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleDeleteOrder}
+      />
     </VendorLayout>
   );
 }

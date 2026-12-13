@@ -768,6 +768,24 @@ export async function updateOrder(
   return next;
 }
 
+export async function deleteOrder(vendorId: string, orderId: string): Promise<boolean> {
+  const db = getState();
+  const before = db.orders.length;
+  db.orders = db.orders.filter((o) => !(o.vendorId === vendorId && o.id === orderId));
+  if (db.orders.length === before) return false;
+  orderById.delete(orderId);
+  const list = ordersByVendor.get(vendorId);
+  if (list) {
+    ordersByVendor.set(
+      vendorId,
+      list.filter((o) => o.id !== orderId)
+    );
+  }
+  analyticsCache = null;
+  schedulePersist();
+  return true;
+}
+
 // =========================================================================
 // BILLS (O(1) INDEXED)
 // =========================================================================

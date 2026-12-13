@@ -44,10 +44,12 @@ import {
   addVendor,
   deleteCustomer,
   deleteMenuItem,
+  deleteOrder,
   deleteTable,
   deleteVendor,
   findSuperAdminByCredential,
   findVendorByCredential,
+  getOrderById,
   getOrderByIdGlobal,
   getPlatformAnalytics,
   getPlatformSettings,
@@ -135,6 +137,18 @@ function sanitizeDietaryTags(raw: unknown): string[] {
     if (out.length >= 10) break;
   }
   return out;
+}
+
+function sanitizeDishRating(raw: unknown): number | undefined {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(5, Math.round(n * 2) / 2);
+}
+
+function sanitizeReviewText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().slice(0, 500);
+  return v || undefined;
 }
 
 function isSafeHexColor(value: string | undefined): boolean {
@@ -1215,6 +1229,8 @@ function configureApp(app: express.Express): void {
               price: Math.max(0, Number(m.price) || 0),
             }))
         : [],
+      rating: sanitizeDishRating(body.rating),
+      review: sanitizeReviewText(body.review),
     };
     await addMenuItem(item);
     let vendor = (await getVendorById(vendorId))!;
@@ -1269,6 +1285,8 @@ function configureApp(app: express.Express): void {
             price: Math.max(0, Number(mod.price) || 0),
           }))
         : m.modifiers,
+      rating: body.rating !== undefined ? sanitizeDishRating(body.rating) : m.rating,
+      review: body.review !== undefined ? sanitizeReviewText(body.review) : m.review,
     }));
     if (!updated) {
       res.status(404).json({ error: 'Menu item not found' });
@@ -1439,6 +1457,25 @@ function configureApp(app: express.Express): void {
       [`vendor:${vendorId}`, `order:${updated.id}`]
     );
     res.json({ order: updated });
+  });
+
+  app.delete('/api/vendor/orders/:orderId', requireVendorModule('live_orders'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const existing = await getOrderById(vendorId, req.params.orderId);
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    if (existing.status !== 'completed' && existing.status !== 'cancelled') {
+      res.status(400).json({ error: 'Only completed or cancelled orders can be deleted.' });
+      return;
+    }
+    await deleteOrder(vendorId, existing.id);
+    broadcastEvent(
+      { type: 'order:deleted', vendorId, orderId: existing.id, payload: { orderId: existing.id } },
+      [`vendor:${vendorId}`]
+    );
+    res.json({ deleted: true });
   });
 
   // --- POS Billing & Walk-In / Merged Table Settlement ---
@@ -2057,6 +2094,40 @@ function configureApp(app: express.Express): void {
     });
 
     res.status(201).json({ order, bill });
+  });
+
+  app.post('/api/public/orders/:orderId/rating', async (req, res) => {
+    const order = await getOrderByIdGlobal(req.params.orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    if (order.status !== 'completed') {
+      res.status(400).json({ error: 'Ratings are only accepted after the order is completed.' });
+      return;
+    }
+    const body = req.body as { rating?: number; review?: string };
+    const rating = Number(body.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Please select a rating between 1 and 5 stars.' });
+      return;
+    }
+    const updated = await updateOrder(order.vendorId, order.id, (o) => ({
+      ...o,
+      rating,
+      review: sanitizeReviewText(body.review),
+      ratedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }));
+    if (!updated) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    broadcastEvent(
+      { type: 'order:updated', vendorId: order.vendorId, orderId: order.id, payload: updated },
+      [`vendor:${order.vendorId}`, `order:${order.id}`]
+    );
+    res.json({ order: updated });
   });
 
   app.get('/api/public/orders/:orderId', async (req, res) => {

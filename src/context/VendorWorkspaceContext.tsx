@@ -323,6 +323,15 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
         scheduleFlush();
         break;
       }
+      case 'order:deleted': {
+        const p = evt.payload as { orderId?: string };
+        const id = evt.orderId || p.orderId;
+        if (id) {
+          pendingOrdersRef.current.delete(id);
+          setOrders((prev) => prev.filter((o) => o.id !== id));
+        }
+        break;
+      }
       case 'table:updated': {
         const payload = evt.payload as DiningTable | { deletedId?: string };
         if ('deletedId' in payload && payload.deletedId) {

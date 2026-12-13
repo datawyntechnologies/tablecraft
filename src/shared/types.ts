@@ -275,6 +275,8 @@ export interface MenuItem {
   available: boolean;
   prepTimeMins: number;
   modifiers: MenuModifier[];
+  rating?: number;
+  review?: string;
 }
 
 export type OrderStatus = 'placed' | 'preparing' | 'ready' | 'completed' | 'cancelled';
@@ -327,6 +329,9 @@ export interface Order {
   paymentVerifiedAt?: string;
   splitDetails?: SplitPaymentDetails;
   billId?: string;
+  rating?: number;
+  review?: string;
+  ratedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -456,6 +461,7 @@ export interface WsEvent {
   type:
     | 'order:created'
     | 'order:updated'
+    | 'order:deleted'
     | 'table:updated'
     | 'vendor:updated'
     | 'vendor:created'
