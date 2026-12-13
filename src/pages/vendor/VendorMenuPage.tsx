@@ -75,6 +75,7 @@ export default function VendorMenuPage() {
   const [available, setAvailable] = useState(true);
   const [rating, setRating] = useState(0);
   const [review, setReview] = useState('');
+  const [badge, setBadge] = useState('');
   const [modifiers, setModifiers] = useState<MenuModifier[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -168,6 +169,7 @@ export default function VendorMenuPage() {
     setAvailable(true);
     setRating(0);
     setReview('');
+    setBadge('');
     setModifiers([]);
     setDrawerOpen(true);
   };
@@ -190,6 +192,7 @@ export default function VendorMenuPage() {
     setAvailable(item.available);
     setRating(item.rating || 0);
     setReview(item.review || '');
+    setBadge(item.badge || '');
     setModifiers(item.modifiers.map((m) => ({ ...m })));
     setDrawerOpen(true);
   };
@@ -212,6 +215,7 @@ export default function VendorMenuPage() {
         available,
         rating,
         review,
+        badge,
         modifiers,
       };
       if (editing) {
@@ -479,6 +483,7 @@ export default function VendorMenuPage() {
                     </div>
                     <p className="text-xs text-slate-500">
                       {item.category} · {DIETARY_LABELS[item.dietary]} · {item.prepTimeMins} min
+                      {item.badge ? ` · Badge: ${item.badge}` : ''}
                     </p>
                     <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
                     {item.dietaryTags && item.dietaryTags.length > 0 && (
@@ -1008,6 +1013,19 @@ export default function VendorMenuPage() {
                   maxLength={500}
                   placeholder="e.g., Our chef's signature — rich truffle cream sauce."
                   className="w-full mt-2 px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Dish Badge <span className="text-slate-400 font-normal">(optional label shown on the dish image, e.g. Chef's Special, New)</span>
+                </label>
+                <input
+                  type="text"
+                  value={badge}
+                  onChange={(e) => setBadge(e.target.value)}
+                  maxLength={30}
+                  placeholder="e.g., Chef's Special"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                 />
               </div>
               <div>

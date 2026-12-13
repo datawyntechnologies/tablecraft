@@ -1459,9 +1459,8 @@ export default function PublicQrMenuPage() {
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-5">
-              {filteredDishes.map((dish, idx) => {
+              {filteredDishes.map((dish) => {
                 const qtyInCart = getDishQtyInCart(dish.id);
-                const promoTag = idx === 0 ? 'Bestseller' : idx === 1 ? 'Popular' : null;
                 return (
                   <article
                     key={dish.id}
@@ -1478,9 +1477,9 @@ export default function PublicQrMenuPage() {
                           accentColor={primary}
                           className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]"
                         />
-                        {promoTag && (
+                        {dish.badge && (
                           <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[var(--tc-primary)] text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
-                            {promoTag}
+                            {dish.badge}
                           </span>
                         )}
                         <div className="absolute top-2 right-2">

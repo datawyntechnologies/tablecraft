@@ -277,6 +277,7 @@ export interface MenuItem {
   modifiers: MenuModifier[];
   rating?: number;
   review?: string;
+  badge?: string;
 }
 
 export type OrderStatus = 'placed' | 'preparing' | 'ready' | 'completed' | 'cancelled';

@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://table-cart.vercel.app/</loc>
+    <loc>https://tablecart.datawyntechnologies.com/</loc>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://table-cart.vercel.app/restaurants</loc>
+    <loc>https://tablecart.datawyntechnologies.com/restaurants</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://table-cart.vercel.app/offers</loc>
+    <loc>https://tablecart.datawyntechnologies.com/offers</loc>
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://table-cart.vercel.app/about</loc>
+    <loc>https://tablecart.datawyntechnologies.com/about</loc>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>

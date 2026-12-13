@@ -94,12 +94,12 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
               </Link>
             );
           })}
-          <Link
+          {/* <Link
             to="/admin/login"
             className="hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 border-b-2 border-transparent"
           >
             Admin
-          </Link>
+          </Link> */}
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -124,13 +124,13 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
           >
             <Search className="w-4 h-4" />
           </button>
-          <Link
+          {/* <Link
             to="/login"
             onClick={() => setMobileMenuOpen(false)}
             className="px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] hover:brightness-105 rounded-lg transition-all whitespace-nowrap shrink-0 shadow-sm shadow-orange-500/25"
           >
             Login
-          </Link>
+          </Link> */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen((o) => !o)}
@@ -324,7 +324,7 @@ export function PublicWebsiteFooter() {
                   About
                 </Link>
               </li>
-              <li>
+              {/* <li>
                 <Link to="/vendor/login" className="hover:text-[var(--tc-primary)] transition-colors">
                   Vendor Login
                 </Link>
@@ -333,7 +333,7 @@ export function PublicWebsiteFooter() {
                 <Link to="/admin/login" className="hover:text-[var(--tc-primary)] transition-colors">
                   Super Admin Login
                 </Link>
-              </li>
+              </li> */}
             </ul>
           </div>
         </div>

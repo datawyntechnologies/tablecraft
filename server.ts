@@ -1231,6 +1231,7 @@ function configureApp(app: express.Express): void {
         : [],
       rating: sanitizeDishRating(body.rating),
       review: sanitizeReviewText(body.review),
+      badge: typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined,
     };
     await addMenuItem(item);
     let vendor = (await getVendorById(vendorId))!;
@@ -1287,6 +1288,7 @@ function configureApp(app: express.Express): void {
         : m.modifiers,
       rating: body.rating !== undefined ? sanitizeDishRating(body.rating) : m.rating,
       review: body.review !== undefined ? sanitizeReviewText(body.review) : m.review,
+      badge: body.badge !== undefined ? (typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined) : m.badge,
     }));
     if (!updated) {
       res.status(404).json({ error: 'Menu item not found' });

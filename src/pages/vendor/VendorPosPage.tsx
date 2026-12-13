@@ -12,7 +12,8 @@ import {
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
-import type { Bill, DiningTable, MenuItem, OrderType, PaymentMode } from '../../shared/types';
+import { DishVisual } from '../../components/BrandMark';
+import type { Bill, DiningTable, MenuItem, Order, OrderType, PaymentMode } from '../../shared/types';
 
 interface PosCartLine {
   menuItem: MenuItem;
@@ -42,6 +43,8 @@ export default function VendorPosPage() {
   const [walkinPhone, setWalkinPhone] = useState('');
   const [posCart, setPosCart] = useState<PosCartLine[]>([]);
   const [walkinDiscount, setWalkinDiscount] = useState(0);
+  const [pendingPayModes, setPendingPayModes] = useState<Record<string, PaymentMode>>({});
+  const [settlingOrderId, setSettlingOrderId] = useState<string | null>(null);
 
   // Receipt Preview Modal
   const [activeReceipt, setActiveReceipt] = useState<Bill | null>(null);
@@ -157,8 +160,6 @@ export default function VendorPosPage() {
       setWalkinDeliveryAddress('');
       if (data.bill) {
         setActiveReceipt(data.bill);
-      } else {
-        setTab('tables');
       }
     } catch (err) {
       setError((err as Error).message);
@@ -169,9 +170,33 @@ export default function VendorPosPage() {
 
   const filteredMenu = menuItems.filter(
     (m) =>
-      m.available &&
-      (!walkinSearch.trim() || m.name.toLowerCase().includes(walkinSearch.trim().toLowerCase()))
+      !walkinSearch.trim() || m.name.toLowerCase().includes(walkinSearch.trim().toLowerCase())
   );
+
+  const pendingPosOrders = orders.filter(
+    (o) => o.source !== 'qr' && o.paymentStatus !== 'paid' && o.status !== 'cancelled'
+  );
+
+  const handleSettlePendingOrder = async (order: Order) => {
+    const pm = pendingPayModes[order.id] || 'cash';
+    setSettlingOrderId(order.id);
+    setError('');
+    try {
+      const data = await apiFetch<{ bill: Bill }>('/api/vendor/pos/settle', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderIds: [order.id],
+          discountAmount: 0,
+          paymentMode: pm,
+        }),
+      });
+      setActiveReceipt(data.bill);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSettlingOrderId(null);
+    }
+  };
 
   return (
     <VendorLayout moduleKey="pos_billing" title="POS Billing & Tables">
@@ -181,7 +206,7 @@ export default function VendorPosPage() {
           <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
             {[
               { key: 'tables', label: 'Table Grid & Bill Merge' },
-              { key: 'walkin', label: 'Quick POS (Dine-In / Takeaway / Delivery)' },
+              { key: 'walkin', label: `Quick POS (${pendingPosOrders.length} unpaid)` },
               { key: 'bills', label: `Settled Receipts (${bills.length})` },
             ].map((t) => (
               <button
@@ -460,17 +485,41 @@ export default function VendorPosPage() {
                   <button
                     key={dish.id}
                     type="button"
+                    disabled={!dish.available}
                     onClick={() => addPosItem(dish)}
-                    className="p-3.5 rounded-xl border border-slate-200 bg-white text-left hover:border-slate-400 transition-colors cursor-pointer flex items-center justify-between gap-3"
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-3 ${
+                      dish.available
+                        ? 'border-slate-200 bg-white hover:border-slate-400'
+                        : 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                    }`}
                   >
-                    <div className="min-w-0">
+                    <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-100 shrink-0">
+                      <DishVisual
+                        name={dish.name}
+                        imageUrl={dish.imageUrl}
+                        category={dish.category}
+                        accentColor={vendor.settings.primaryColor}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-slate-900 truncate">{dish.name}</p>
                       <p className="text-xs text-slate-500">{dish.category}</p>
                     </div>
-                    <span className="font-mono text-sm font-bold text-slate-950 shrink-0 tabular-nums">
-                      {cur}
-                      {dish.price}
-                    </span>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                        {cur}
+                        {dish.price}
+                      </span>
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                          dish.available
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-red-100 text-red-700'
+                        }`}
+                      >
+                        {dish.available ? 'Available' : 'Sold Out'}
+                      </span>
+                    </div>
                   </button>
                 ))}
               </div>
@@ -669,6 +718,91 @@ export default function VendorPosPage() {
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Pending Unpaid POS Orders — settle moves them to Settled Receipts */}
+        {tab === 'walkin' && pendingPosOrders.length > 0 && (
+          <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-950">
+                Pending Unpaid Orders ({pendingPosOrders.length})
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Quick POS orders sent to KOT without payment. Settle a customer to generate their receipt.
+              </p>
+            </div>
+            <div className="grid md:grid-cols-2 gap-3">
+              {pendingPosOrders.map((ord) => {
+                const pm = pendingPayModes[ord.id] || 'cash';
+                return (
+                  <div
+                    key={ord.id}
+                    className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-bold text-slate-950">{ord.orderNumber}</p>
+                        <p className="text-sm font-semibold text-slate-900 truncate">{ord.customerName}</p>
+                        {ord.customerPhone && (
+                          <p className="font-mono text-[11px] text-slate-500">{ord.customerPhone}</p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                          {cur}
+                          {ord.total.toFixed(2)}
+                        </p>
+                        <p className="text-[10px] text-slate-500 uppercase">
+                          {ord.orderType === 'delivery'
+                            ? 'Delivery'
+                            : ord.orderType === 'takeaway'
+                              ? 'Takeaway'
+                              : ord.tableNumber
+                                ? `Table ${ord.tableNumber}`
+                                : 'Dine-In'}
+                        </p>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-600 truncate">
+                      {ord.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
+                    </p>
+                    {ord.orderType === 'delivery' && ord.deliveryAddress && (
+                      <p className="text-[11px] text-slate-500 truncate">Deliver to: {ord.deliveryAddress}</p>
+                    )}
+                    <div className="flex items-center gap-2 pt-1">
+                      <div className="flex items-center gap-1">
+                        {(['cash', 'upi', 'card'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() =>
+                              setPendingPayModes((prev) => ({ ...prev, [ord.id]: mode }))
+                            }
+                            className={`px-2.5 py-1 rounded border text-[10px] font-semibold uppercase cursor-pointer ${
+                              pm === mode
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-300'
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={settlingOrderId === ord.id}
+                        onClick={() => handleSettlePendingOrder(ord)}
+                        className="ml-auto px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                        style={{ backgroundColor: vendor.settings.primaryColor }}
+                      >
+                        {settlingOrderId === ord.id ? 'Settling...' : 'Settle & Receipt'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

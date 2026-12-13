@@ -5,7 +5,10 @@
 | **Pro/Enterprise** | ₹6,000–₹9,999 | + multi-outlet, priority support, custom domain, API access |
 
 
-1. once the user placed the order and the order delivered the user can able to update the rating and review
-2. when user adding the dish he can albe too add the rating and review of that particular product and that want to reflect in the webstie
-3. Add delete feature in the Live Orders & KOT page in the completed & cancelled orders
+
 3. when user clicks on settle and generate receipt button it will shows the popup. 
+
+1. in the POS Billing & Tables page under the Quick pos tab we listing products right? so list the products with image and availablity
+2. When user adding the data in quick pos POS Order Ticket and he clicks on sent to kot. and the customer was unpaid show that particular customer data. once he paid move that to setteled receipts
+
+In the website product card there was an badge like (Best Seller, Popular) so remove these all. so the vendor can able to update the badge name dynamically from the menu management section.
