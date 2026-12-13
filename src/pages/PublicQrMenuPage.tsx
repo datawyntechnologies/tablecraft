@@ -550,8 +550,8 @@ export default function PublicQrMenuPage() {
       paymentMethod,
       promoCode: promoEligible ? appliedPromoCode : undefined,
       customerName,
-      customerPhone: vendor.activeChannels.whatsapp ? customerPhone : undefined,
-      customerEmail: vendor.activeChannels.email ? customerEmail : undefined,
+      customerPhone: customerPhone.trim() || undefined,
+      customerEmail: customerEmail.trim() || undefined,
       items: cart.map((c) => ({
         menuItemId: c.dish.id,
         qty: c.qty,
@@ -2198,35 +2198,27 @@ export default function PublicQrMenuPage() {
                   />
                 </div>
 
-                {vendor.activeChannels.whatsapp && (
-                  <div>
-                    <label className="block text-xs font-medium mb-1">
-                      WhatsApp Phone (order updates &amp; bill)
-                    </label>
-                    <input
-                      type="tel"
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="+91 98..."
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-medium mb-1">Phone Number</label>
+                  <input
+                    type="tel"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    placeholder="+91 98..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                  />
+                </div>
 
-                {vendor.activeChannels.email && (
-                  <div>
-                    <label className="block text-xs font-medium mb-1">
-                      Email Address (digital receipt)
-                    </label>
-                    <input
-                      type="email"
-                      value={customerEmail}
-                      onChange={(e) => setCustomerEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-medium mb-1">Email Address</label>
+                  <input
+                    type="email"
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                  />
+                </div>
               </div>
 
               {/* Itemized Bill Summary */}
