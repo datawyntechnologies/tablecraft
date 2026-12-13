@@ -151,10 +151,10 @@ export function createInitialSeedState(): DatabaseState {
   const superAdmins: SuperAdminAccount[] = [
     {
       id: 'admin-1',
-      email: 'admin@tablecraft.io',
+      email: 'dw@tablecraft.com',
       username: 'superadmin',
       name: 'Elena Vance (Platform Owner)',
-      passwordHash: hashPassword('Admin@2026'),
+      passwordHash: hashPassword('Dw@2026'),
     },
   ];
 
