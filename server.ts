@@ -226,6 +226,10 @@ function getAllowedOrigins(): Set<string> {
     }
   }
 
+  // Production domains for the split frontend/backend deployment
+  addOrigin('https://tablecart.datawyntechnologies.com');
+  addOrigin('https://table-cart-backend-omega.vercel.app');
+
   if (process.env.NODE_ENV !== 'production') {
     addOrigin('http://localhost:3000');
     addOrigin('http://localhost:4173');
