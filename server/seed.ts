@@ -188,7 +188,7 @@ export function defaultPlatformSettings(): PlatformSettings {
     companyName: 'TableCraft',
     logoUrl: '',
     tagline: 'Multi-Tenant Hospitality OS · QR Menus, Real-Time KOT, POS & CRM',
-    location: '100 Feet Road, Indiranagar, Bengaluru 560038, India',
+    location: '',
     address: '',
     primaryColor: '#F97316',
     secondaryColor: '#EA580C',

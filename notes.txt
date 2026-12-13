@@ -1,2 +1,5 @@
-1. when vendor adding the menu he can able to add Dietary Tag dynamically
-2. add image upload option in the Dish Image Preset or URL
+| Tier | Price/vendor/month | What's included |
+|---|---|---|
+| **Starter** | ₹999–₹1,499 | QR menu, table ordering, basic orders/bills, 1 staff login |
+| **Growth** (most popular) | ₹2,499–₹4,999 | + CRM, WhatsApp/email alerts, campaigns, reports, multiple staff roles |
+| **Pro/Enterprise** | ₹6,000–₹9,999 | + multi-outlet, priority support, custom domain, API access |

@@ -241,12 +241,16 @@ export function PublicWebsiteFooter() {
               <Mail className="w-3.5 h-3.5 text-[var(--tc-primary)] shrink-0" />
               <span className="break-all">{platform.contactEmail}</span>
             </p>
-            <p className="flex items-start gap-2 text-stone-400">
-              <MapPin className="w-3.5 h-3.5 text-[var(--tc-primary)] shrink-0 mt-0.5" />
-              <span className="break-words">
-                {platform.address ? `${platform.address}, ${platform.location}` : platform.location}
-              </span>
-            </p>
+            {(platform.address || platform.location) && (
+              <p className="flex items-start gap-2 text-stone-400">
+                <MapPin className="w-3.5 h-3.5 text-[var(--tc-primary)] shrink-0 mt-0.5" />
+                <span className="break-words">
+                  {platform.address
+                    ? `${platform.address}${platform.location ? `, ${platform.location}` : ''}`
+                    : platform.location}
+                </span>
+              </p>
+            )}
 
             <div className="flex items-center gap-2 pt-1.5">
               {platform.socialLinks.website && (

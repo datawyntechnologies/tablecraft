@@ -223,14 +223,16 @@ export default function AboutPage() {
                 Headquarters &amp; Contact
               </h2>
               <div className="space-y-2.5 text-xs text-stone-600">
-                <p className="flex items-start gap-2">
-                  <MapPin className="w-4 h-4 text-[var(--tc-primary)] shrink-0 mt-0.5" />
-                  <span>
-                    {platform.address
-                      ? `${platform.address}, ${platform.location}`
-                      : platform.location}
-                  </span>
-                </p>
+                {(platform.address || platform.location) && (
+                  <p className="flex items-start gap-2">
+                    <MapPin className="w-4 h-4 text-[var(--tc-primary)] shrink-0 mt-0.5" />
+                    <span>
+                      {platform.address
+                        ? `${platform.address}${platform.location ? `, ${platform.location}` : ''}`
+                        : platform.location}
+                    </span>
+                  </p>
+                )}
                 <p className="flex items-center gap-2">
                   <Phone className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                   <span>{platform.contactPhone}</span>
