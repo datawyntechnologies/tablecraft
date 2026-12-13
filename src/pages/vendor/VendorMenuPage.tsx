@@ -17,8 +17,12 @@ import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { DishVisual } from '../../components/BrandMark';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
-import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
+import { Pagination } from '../../components/Pagination';
+import { ViewToggle } from '../../components/ViewToggle';
+import { useViewModePreference } from '../../hooks/useViewModePreference';
 import type { DietaryType, MenuItem, MenuModifier } from '../../shared/types';
+
+const MENU_PAGE_SIZE = 12;
 
 const IMAGE_PRESETS = [
   { label: 'No Photo (Clean Typographic Card)', url: '' },
@@ -40,7 +44,8 @@ export default function VendorMenuPage() {
   const { vendor, menuItems, reload } = useVendorWorkspace();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [viewMode, setViewMode] = useViewModePreference('tc_view_vendor_menu', 'grid');
+  const [page, setPage] = useState(1);
 
   // Separate Category Management state
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -293,6 +298,13 @@ export default function VendorMenuPage() {
     return matchCat && matchQ;
   });
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / MENU_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedItems = filtered.slice(
+    (safePage - 1) * MENU_PAGE_SIZE,
+    safePage * MENU_PAGE_SIZE
+  );
+
   return (
     <VendorLayout moduleKey="menu" title="Menu Management">
       <div className="space-y-6">
@@ -456,8 +468,9 @@ export default function VendorMenuPage() {
             No dishes match your search or selected category.
           </div>
         ) : viewMode === 'grid' ? (
+          <div>
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filtered.map((item) => (
+            {pagedItems.map((item) => (
               <div
                 key={item.id}
                 className={`bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between ${
@@ -562,6 +575,18 @@ export default function VendorMenuPage() {
               </div>
             ))}
           </div>
+          {filtered.length > MENU_PAGE_SIZE && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <Pagination
+                total={filtered.length}
+                page={safePage}
+                pageSize={MENU_PAGE_SIZE}
+                onPageChange={setPage}
+                itemLabel="dishes"
+              />
+            </div>
+          )}
+          </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
@@ -578,7 +603,7 @@ export default function VendorMenuPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filtered.map((item) => (
+                  {pagedItems.map((item) => (
                     <tr
                       key={item.id}
                       className={`hover:bg-slate-50/80 transition-colors ${!item.available ? 'opacity-70' : ''}`}
@@ -659,6 +684,13 @@ export default function VendorMenuPage() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              total={filtered.length}
+              page={safePage}
+              pageSize={MENU_PAGE_SIZE}
+              onPageChange={setPage}
+              itemLabel="dishes"
+            />
           </div>
         )}
       </div>

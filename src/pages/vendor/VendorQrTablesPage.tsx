@@ -6,15 +6,20 @@ import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
-import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
+import { Pagination } from '../../components/Pagination';
+import { ViewToggle } from '../../components/ViewToggle';
+import { useViewModePreference } from '../../hooks/useViewModePreference';
 import type { DiningTable } from '../../shared/types';
+
+const TABLES_PAGE_SIZE = 12;
 
 export default function VendorQrTablesPage() {
   const { apiFetch } = useAuth();
   const { vendor, tables } = useVendorWorkspace();
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [viewMode, setViewMode] = useViewModePreference('tc_view_vendor_tables', 'grid');
+  const [page, setPage] = useState(1);
   const [number, setNumber] = useState('');
   const [label, setLabel] = useState('');
   const [capacity, setCapacity] = useState(4);
@@ -44,6 +49,13 @@ export default function VendorQrTablesPage() {
   }, [vendor, tables]);
 
   if (!vendor) return null;
+
+  const totalPages = Math.max(1, Math.ceil(tables.length / TABLES_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedTables = tables.slice(
+    (safePage - 1) * TABLES_PAGE_SIZE,
+    safePage * TABLES_PAGE_SIZE
+  );
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,8 +161,9 @@ export default function VendorQrTablesPage() {
         </div>
 
         {viewMode === 'grid' ? (
+          <div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {tables.map((t) => {
+            {pagedTables.map((t) => {
               const url = `/r/${vendor.slug}?table=${encodeURIComponent(t.number)}&mode=dine_in`;
               const qr = qrMap[t.id];
               const isCopied = copiedId === t.id;
@@ -225,6 +238,18 @@ export default function VendorQrTablesPage() {
               );
             })}
           </div>
+          {tables.length > TABLES_PAGE_SIZE && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <Pagination
+                total={tables.length}
+                page={safePage}
+                pageSize={TABLES_PAGE_SIZE}
+                onPageChange={setPage}
+                itemLabel="tables"
+              />
+            </div>
+          )}
+          </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
@@ -241,7 +266,7 @@ export default function VendorQrTablesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {tables.map((t) => {
+                  {pagedTables.map((t) => {
                     const url = `/r/${vendor.slug}?table=${encodeURIComponent(t.number)}&mode=dine_in`;
                     const qr = qrMap[t.id];
                     const isCopied = copiedId === t.id;
@@ -325,6 +350,13 @@ export default function VendorQrTablesPage() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              total={tables.length}
+              page={safePage}
+              pageSize={TABLES_PAGE_SIZE}
+              onPageChange={setPage}
+              itemLabel="tables"
+            />
           </div>
         )}
       </div>

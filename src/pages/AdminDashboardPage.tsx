@@ -17,7 +17,9 @@ import { useWebSocket } from '../hooks/useWebSocket';
 import { BrandMark } from '../components/BrandMark';
 import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { QrModal } from '../components/QrModal';
-import { ViewToggle, type ViewMode } from '../components/ViewToggle';
+import { Pagination } from '../components/Pagination';
+import { ViewToggle } from '../components/ViewToggle';
+import { useViewModePreference } from '../hooks/useViewModePreference';
 import {
   SIDEBAR_MODULES,
   type SidebarModuleKey,
@@ -32,6 +34,8 @@ interface OverviewAnalytics {
   totalGmv: number;
   totalCustomers: number;
 }
+
+const VENDOR_PAGE_SIZE = 12;
 
 const DEFAULT_MODULES: Record<SidebarModuleKey, boolean> = {
   overview: true,
@@ -53,7 +57,8 @@ export default function AdminDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [viewMode, setViewMode] = useViewModePreference('tc_view_admin_vendors', 'table');
+  const [page, setPage] = useState(1);
 
   // Drawer state
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -255,6 +260,13 @@ export default function AdminDashboardPage() {
     return matchesStatus && matchesSearch;
   });
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / VENDOR_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedVendors = filtered.slice(
+    (safePage - 1) * VENDOR_PAGE_SIZE,
+    safePage * VENDOR_PAGE_SIZE
+  );
+
   return (
     <AdminLayout title="Vendors & QR Setup">
       <div className="space-y-6">
@@ -366,7 +378,7 @@ export default function AdminDashboardPage() {
                       </td>
                     </tr>
                   ) : (
-                    filtered.map((v) => (
+                    pagedVendors.map((v) => (
                       <tr key={v.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
@@ -462,6 +474,13 @@ export default function AdminDashboardPage() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              total={filtered.length}
+              page={safePage}
+              pageSize={VENDOR_PAGE_SIZE}
+              onPageChange={setPage}
+              itemLabel="restaurants"
+            />
           </div>
         ) : loading ? (
           <div className="p-10 rounded-xl border border-slate-200 bg-white text-center text-sm text-slate-500">
@@ -472,8 +491,9 @@ export default function AdminDashboardPage() {
             No restaurants match your filter.
           </div>
         ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filtered.map((v) => (
+          <div>
+            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {pagedVendors.map((v) => (
               <article
                 key={v.id}
                 className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
@@ -568,6 +588,18 @@ export default function AdminDashboardPage() {
                 </div>
               </article>
             ))}
+            </div>
+            {filtered.length > VENDOR_PAGE_SIZE && (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <Pagination
+                  total={filtered.length}
+                  page={safePage}
+                  pageSize={VENDOR_PAGE_SIZE}
+                  onPageChange={setPage}
+                  itemLabel="restaurants"
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

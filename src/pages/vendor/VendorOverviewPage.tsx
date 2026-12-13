@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChefHat, CreditCard, Users } from 'lucide-react';
+import { ArrowRight, ChefHat, CreditCard, Store, Tag, Users, UtensilsCrossed } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import {
@@ -62,6 +62,12 @@ export default function VendorOverviewPage() {
 
   const modules = vendor.entitlements.sidebarModules;
 
+  const categoryCount = new Set(menuItems.map((m) => m.category.trim().toLowerCase())).size;
+  const availableDishCount = menuItems.filter((m) => m.available).length;
+  const pendingPayments = orders.filter(
+    (o) => o.paymentStatus !== 'paid' && o.status !== 'cancelled'
+  ).length;
+
   return (
     <VendorLayout moduleKey="overview" title="Dashboard Overview">
       <div className="space-y-6">
@@ -99,6 +105,52 @@ export default function VendorOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {customers.filter((c) => c.tags.includes('VIP')).length} VIP regulars
             </p>
+          </div>
+        </div>
+
+        {/* Catalog & Operations KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+            <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <UtensilsCrossed className="w-3.5 h-3.5" /> Menu Items
+            </p>
+            <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
+              {menuItems.length}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {availableDishCount} available · {menuItems.length - availableDishCount} sold out
+            </p>
+          </div>
+          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+            <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <Tag className="w-3.5 h-3.5" /> Categories
+            </p>
+            <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
+              {categoryCount}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {(vendor.settings.menuCategories || []).length} saved in settings
+            </p>
+          </div>
+          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+            <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <Store className="w-3.5 h-3.5" /> Dining Tables
+            </p>
+            <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
+              {tables.length}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {occupiedTables} occupied · {tables.length - occupiedTables} vacant
+            </p>
+          </div>
+          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+            <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <CreditCard className="w-3.5 h-3.5" /> Pending Payments
+            </p>
+            <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
+              {pendingPayments}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">Unpaid orders awaiting settlement</p>
           </div>
         </div>
 

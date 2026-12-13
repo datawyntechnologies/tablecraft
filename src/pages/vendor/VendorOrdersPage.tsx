@@ -3,7 +3,9 @@ import { BellRing, Star, Trash2, Volume2, VolumeX } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
-import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
+import { ViewToggle } from '../../components/ViewToggle';
+import { Pagination } from '../../components/Pagination';
+import { useViewModePreference } from '../../hooks/useViewModePreference';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
 import type { Order, OrderStatus, OrderType } from '../../shared/types';
 
@@ -14,6 +16,8 @@ const NEXT_STATUS: Record<OrderStatus, { next: OrderStatus; label: string } | nu
   completed: null,
   cancelled: null,
 };
+
+const ORDERS_PAGE_SIZE = 12;
 
 function formatOrderTypeLabel(type?: OrderType): string {
   if (type === 'delivery') return 'Delivery';
@@ -39,7 +43,8 @@ export default function VendorOrdersPage() {
   const [tableFilter, setTableFilter] = useState<string>('all');
   const [modeFilter, setModeFilter] = useState<'all' | OrderType>('all');
   const [statusTab, setStatusTab] = useState<'active' | 'completed'>('active');
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [viewMode, setViewMode] = useViewModePreference('tc_view_vendor_orders', 'grid');
+  const [page, setPage] = useState(1);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Order | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -80,6 +85,13 @@ export default function VendorOrdersPage() {
     const matchesMode = modeFilter === 'all' || oType === modeFilter;
     return matchesTab && matchesTable && matchesMode;
   });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / ORDERS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedOrders = filtered.slice(
+    (safePage - 1) * ORDERS_PAGE_SIZE,
+    safePage * ORDERS_PAGE_SIZE
+  );
 
   return (
     <VendorLayout moduleKey="live_orders" title="Live Orders & KOT">
@@ -171,8 +183,9 @@ export default function VendorOrdersPage() {
             No {statusTab === 'active' ? 'active kitchen tickets' : 'completed orders'} match the selected filter.
           </div>
         ) : viewMode === 'grid' ? (
+          <div>
           <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {filtered.map((order) => {
+            {pagedOrders.map((order) => {
               const step = NEXT_STATUS[order.status];
               return (
                 <article
@@ -333,6 +346,18 @@ export default function VendorOrdersPage() {
               );
             })}
           </div>
+          {filtered.length > ORDERS_PAGE_SIZE && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <Pagination
+                total={filtered.length}
+                page={safePage}
+                pageSize={ORDERS_PAGE_SIZE}
+                onPageChange={setPage}
+                itemLabel="orders"
+              />
+            </div>
+          )}
+          </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
@@ -349,7 +374,7 @@ export default function VendorOrdersPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filtered.map((order) => {
+                  {pagedOrders.map((order) => {
                     const step = NEXT_STATUS[order.status];
                     return (
                       <tr key={order.id} className="hover:bg-slate-50/80 transition-colors">
@@ -453,6 +478,13 @@ export default function VendorOrdersPage() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              total={filtered.length}
+              page={safePage}
+              pageSize={ORDERS_PAGE_SIZE}
+              onPageChange={setPage}
+              itemLabel="orders"
+            />
           </div>
         )}
       </div>

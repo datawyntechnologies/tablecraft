@@ -24,7 +24,7 @@ export default function VendorPosPage() {
   const { apiFetch } = useAuth();
   const { vendor, tables, orders, bills, menuItems } = useVendorWorkspace();
 
-  const [tab, setTab] = useState<'tables' | 'walkin' | 'bills'>('tables');
+  const [tab, setTab] = useState<'tables' | 'walkin' | 'pending' | 'bills'>('tables');
   const [selectedTable, setSelectedTable] = useState<DiningTable | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [discountAmount, setDiscountAmount] = useState(0);
@@ -160,6 +160,8 @@ export default function VendorPosPage() {
       setWalkinDeliveryAddress('');
       if (data.bill) {
         setActiveReceipt(data.bill);
+      } else {
+        setTab('pending');
       }
     } catch (err) {
       setError((err as Error).message);
@@ -206,7 +208,8 @@ export default function VendorPosPage() {
           <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
             {[
               { key: 'tables', label: 'Table Grid & Bill Merge' },
-              { key: 'walkin', label: `Quick POS (${pendingPosOrders.length} unpaid)` },
+              { key: 'walkin', label: 'Quick POS (Dine-In / Takeaway / Delivery)' },
+              { key: 'pending', label: `Pending Unpaid (${pendingPosOrders.length})` },
               { key: 'bills', label: `Settled Receipts (${bills.length})` },
             ].map((t) => (
               <button
@@ -723,7 +726,7 @@ export default function VendorPosPage() {
         )}
 
         {/* Pending Unpaid POS Orders — settle moves them to Settled Receipts */}
-        {tab === 'walkin' && pendingPosOrders.length > 0 && (
+        {tab === 'pending' && (
           <div className="bg-white border border-amber-200 rounded-xl p-5 space-y-4">
             <div>
               <h2 className="font-display text-base font-bold text-slate-950">
@@ -733,6 +736,11 @@ export default function VendorPosPage() {
                 Quick POS orders sent to KOT without payment. Settle a customer to generate their receipt.
               </p>
             </div>
+            {pendingPosOrders.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500">
+                No unpaid orders. Orders sent to KOT without payment will appear here.
+              </p>
+            ) : (
             <div className="grid md:grid-cols-2 gap-3">
               {pendingPosOrders.map((ord) => {
                 const pm = pendingPayModes[ord.id] || 'cash';
@@ -804,10 +812,11 @@ export default function VendorPosPage() {
                 );
               })}
             </div>
+            )}
           </div>
         )}
 
-        {/* TAB 3: SETTLED RECEIPTS */}
+        {/* TAB 4: SETTLED RECEIPTS */}
         {tab === 'bills' && (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <table className="w-full text-left border-collapse text-sm">

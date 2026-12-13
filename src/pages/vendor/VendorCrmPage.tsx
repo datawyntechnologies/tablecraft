@@ -4,7 +4,8 @@ import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
-import { ViewToggle, type ViewMode } from '../../components/ViewToggle';
+import { ViewToggle } from '../../components/ViewToggle';
+import { useViewModePreference } from '../../hooks/useViewModePreference';
 import type { Customer } from '../../shared/types';
 
 const PAGE_SIZE = 25;
@@ -15,7 +16,7 @@ export default function VendorCrmPage() {
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<'all' | 'VIP' | 'Repeat' | 'New'>('all');
   const [page, setPage] = useState(1);
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [viewMode, setViewMode] = useViewModePreference('tc_view_vendor_crm', 'table');
 
   const [promoTarget, setPromoTarget] = useState<Customer | null>(null);
   const [promoChannel, setPromoChannel] = useState<'whatsapp' | 'email'>('whatsapp');
