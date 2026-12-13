@@ -36,6 +36,14 @@ function formatStatusBadgeText(order: Order): string {
   return order.status;
 }
 
+function formatCancelInfo(order: Order): string | null {
+  if (order.status !== 'cancelled') return null;
+  const who = order.cancelledBy === 'customer' ? 'customer' : 'restaurant';
+  return order.cancelReason
+    ? `Cancelled by ${who}: ${order.cancelReason}`
+    : `Cancelled by ${who}`;
+}
+
 export default function VendorOrdersPage() {
   const { apiFetch } = useAuth();
   const { vendor, orders, tables, audioEnabled, setAudioEnabled, testSoundAlert } =
@@ -246,6 +254,11 @@ export default function VendorOrdersPage() {
                           )}
                         </div>
                       ) : null}
+                      {formatCancelInfo(order) && (
+                        <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                          {formatCancelInfo(order)}
+                        </p>
+                      )}
 
                       {order.orderType === 'delivery' && order.deliveryAddress && (
                         <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
@@ -419,6 +432,11 @@ export default function VendorOrdersPage() {
                           >
                             {formatStatusBadgeText(order)}
                           </span>
+                          {formatCancelInfo(order) && (
+                            <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 max-w-[180px]">
+                              {formatCancelInfo(order)}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-bold text-slate-950 tabular-nums">
                           <p>

@@ -182,6 +182,13 @@ export default function PublicQrMenuPage() {
   const [ratingError, setRatingError] = useState('');
   const [ratingDone, setRatingDone] = useState(false);
 
+  // Customer-initiated order cancellation
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelDetails, setCancelDetails] = useState('');
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+
   // Sync URL query params (table, mode, promo) whenever a Table QR is scanned/navigated
   useEffect(() => {
     if (tableQueryParam) {
@@ -531,6 +538,10 @@ export default function PublicQrMenuPage() {
     setRatingText('');
     setRatingError('');
     setRatingDone(false);
+    setCancelOpen(false);
+    setCancelReason('');
+    setCancelDetails('');
+    setCancelError('');
   }, [trackedOrder?.id]);
 
   const submitOrderRating = async () => {
@@ -559,6 +570,47 @@ export default function PublicQrMenuPage() {
       setRatingError('Network error. Please try again.');
     } finally {
       setRatingBusy(false);
+    }
+  };
+
+  const CANCEL_REASONS = [
+    'Changed my mind',
+    'Ordered by mistake',
+    'Waiting too long',
+    'Delivery address issue',
+    'Payment issue',
+    'Other',
+  ];
+
+  const submitOrderCancellation = async () => {
+    if (!trackedOrder || !cancelReason || cancelBusy) return;
+    setCancelBusy(true);
+    setCancelError('');
+    try {
+      const res = await fetch(
+        apiUrl(`/api/public/orders/${encodeURIComponent(trackedOrder.id)}/cancel`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reason: cancelReason,
+            details: cancelDetails.trim() || undefined,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as { order?: Order; error?: string };
+      if (!res.ok) {
+        setCancelError(data.error || 'Could not cancel order. Please try again.');
+        return;
+      }
+      if (data.order) {
+        setTrackedOrder(data.order);
+      }
+      setCancelOpen(false);
+    } catch {
+      setCancelError('Network error. Please try again.');
+    } finally {
+      setCancelBusy(false);
     }
   };
 
@@ -1192,8 +1244,19 @@ export default function PublicQrMenuPage() {
             </div>
 
             {trackedOrder.status === 'cancelled' ? (
-              <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300">
-                This order was cancelled by the restaurant. Please contact {vendor.settings.phone} for assistance.
+              <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300 space-y-1">
+                {trackedOrder.cancelledBy === 'customer' ? (
+                  <p>
+                    You cancelled this order
+                    {trackedOrder.cancelReason ? ` — ${trackedOrder.cancelReason}` : ''}.
+                  </p>
+                ) : (
+                  <p>
+                    This order was cancelled by the restaurant.
+                    {trackedOrder.cancelReason ? ` Reason: ${trackedOrder.cancelReason}` : ''} Please
+                    contact {vendor.settings.phone} for assistance.
+                  </p>
+                )}
               </div>
             ) : (
               <>
@@ -1278,6 +1341,91 @@ export default function PublicQrMenuPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Customer Order Cancellation */}
+              {(trackedOrder.status === 'placed' || trackedOrder.status === 'preparing') && (
+                <div className="rounded-2xl border border-red-200/80 dark:border-red-900 bg-red-50/50 dark:bg-red-950/20 p-4 sm:p-5 space-y-3">
+                  {!cancelOpen ? (
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold text-stone-950 dark:text-white">
+                          Need to cancel?
+                        </p>
+                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                          You can cancel while the order is still awaiting preparation.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCancelOpen(true)}
+                        className="px-5 py-2.5 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 text-sm font-bold hover:bg-red-100 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
+                      >
+                        Cancel Order
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <p className="text-sm font-bold text-stone-950 dark:text-white">
+                          Why are you cancelling?
+                        </p>
+                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                          This helps the restaurant improve. Cancellation is instant.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {CANCEL_REASONS.map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setCancelReason(r)}
+                            className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${
+                              cancelReason === r
+                                ? 'text-white border-transparent'
+                                : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-stone-300'
+                            }`}
+                            style={cancelReason === r ? { backgroundColor: '#DC2626' } : undefined}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={cancelDetails}
+                        onChange={(e) => setCancelDetails(e.target.value)}
+                        maxLength={200}
+                        placeholder="Additional details (optional)"
+                        className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                      />
+                      {cancelError && (
+                        <p className="text-xs text-red-600 dark:text-red-400">{cancelError}</p>
+                      )}
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={!cancelReason || cancelBusy}
+                          onClick={submitOrderCancellation}
+                          className="px-5 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {cancelBusy ? 'Cancelling...' : 'Confirm Cancellation'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cancelBusy}
+                          onClick={() => {
+                            setCancelOpen(false);
+                            setCancelError('');
+                          }}
+                          className="px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 text-sm font-semibold text-stone-600 dark:text-stone-300 cursor-pointer"
+                        >
+                          Keep Order
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* Post-Delivery Rating & Review */}
               {trackedOrder.status === 'completed' && (

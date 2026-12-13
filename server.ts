@@ -1392,6 +1392,7 @@ function configureApp(app: express.Express): void {
     const updated = await updateOrder(vendorId, req.params.orderId, (o) => ({
       ...o,
       status,
+      cancelledBy: status === 'cancelled' ? 'vendor' : o.cancelledBy,
       updatedAt: new Date().toISOString(),
     }));
     if (!updated) {
@@ -2125,6 +2126,69 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Order not found' });
       return;
     }
+    broadcastEvent(
+      { type: 'order:updated', vendorId: order.vendorId, orderId: order.id, payload: updated },
+      [`vendor:${order.vendorId}`, `order:${order.id}`]
+    );
+    res.json({ order: updated });
+  });
+
+  app.post('/api/public/orders/:orderId/cancel', async (req, res) => {
+    const order = await getOrderByIdGlobal(req.params.orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    if (order.status === 'cancelled' || order.status === 'completed') {
+      res.status(400).json({ error: 'This order can no longer be cancelled.' });
+      return;
+    }
+    if (order.status !== 'placed' && order.status !== 'preparing') {
+      res.status(400).json({ error: 'This order is already being prepared and can no longer be cancelled online. Please contact the restaurant.' });
+      return;
+    }
+
+    const body = req.body as { reason?: string; details?: string };
+    const reason = sanitizeReviewText(body.reason)?.slice(0, 120);
+    if (!reason) {
+      res.status(400).json({ error: 'Please select a reason for cancelling your order.' });
+      return;
+    }
+    const details = sanitizeReviewText(body.details);
+    const cancelReason = details ? `${reason} — ${details}` : reason;
+
+    const updated = await updateOrder(order.vendorId, order.id, (o) => ({
+      ...o,
+      status: 'cancelled',
+      cancelledBy: 'customer',
+      cancelReason,
+      updatedAt: new Date().toISOString(),
+    }));
+    if (!updated) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    // Free the table if this was a dine-in order
+    if (updated.tableId) {
+      const vendorOrders = await listOrders(order.vendorId);
+      const stillOpen = vendorOrders.filter(
+        (o) =>
+          o.tableId === updated.tableId &&
+          o.id !== updated.id &&
+          o.status !== 'cancelled' &&
+          o.paymentStatus !== 'paid'
+      );
+      const updatedTable = await updateTable(order.vendorId, updated.tableId, (t) => ({
+        ...t,
+        status: stillOpen.length > 0 ? 'occupied' : 'vacant',
+        activeOrderIds: stillOpen.map((o) => o.id),
+      }));
+      if (updatedTable) {
+        broadcastEvent({ type: 'table:updated', vendorId: order.vendorId, payload: updatedTable }, [`vendor:${order.vendorId}`]);
+      }
+    }
+
     broadcastEvent(
       { type: 'order:updated', vendorId: order.vendorId, orderId: order.id, payload: updated },
       [`vendor:${order.vendorId}`, `order:${order.id}`]

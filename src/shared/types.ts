@@ -322,6 +322,8 @@ export interface Order {
   promoCode?: string;
   total: number;
   status: OrderStatus;
+  cancelledBy?: 'customer' | 'vendor';
+  cancelReason?: string;
   paymentStatus: 'unpaid' | 'paid';
   paymentMode?: PaymentMode;
   paymentGateway?: string;
