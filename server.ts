@@ -120,6 +120,11 @@ function isSafeImageUrl(url: string | undefined): boolean {
   }
 }
 
+function isSafeHexColor(value: string | undefined): boolean {
+  if (value === undefined) return true;
+  return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value.trim());
+}
+
 function isSafeExternalUrl(url: string | undefined): boolean {
   if (!url) return true;
   const trimmed = url.trim();
@@ -387,6 +392,10 @@ function configureApp(app: express.Express): void {
       res.status(400).json({ error: 'Canonical URL must start with http:// or https://.' });
       return;
     }
+    if (!isSafeHexColor(body.primaryColor) || !isSafeHexColor(body.secondaryColor)) {
+      res.status(400).json({ error: 'Theme colors must be valid hex values (e.g. #F97316).' });
+      return;
+    }
     const sl = body.socialLinks;
     if (
       sl &&
@@ -448,6 +457,9 @@ function configureApp(app: express.Express): void {
       ...(body.logoUrl !== undefined ? { logoUrl: body.logoUrl.trim() } : {}),
       ...(body.tagline !== undefined ? { tagline: body.tagline.trim() } : {}),
       ...(body.location !== undefined ? { location: body.location.trim() } : {}),
+      ...(body.address !== undefined ? { address: body.address.trim() } : {}),
+      ...(body.primaryColor !== undefined ? { primaryColor: body.primaryColor.trim() } : {}),
+      ...(body.secondaryColor !== undefined ? { secondaryColor: body.secondaryColor.trim() } : {}),
       ...(body.contactEmail !== undefined ? { contactEmail: body.contactEmail.trim() } : {}),
       ...(body.contactPhone !== undefined ? { contactPhone: body.contactPhone.trim() } : {}),
       ...(sl

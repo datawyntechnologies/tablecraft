@@ -15,6 +15,9 @@ export default function AdminSettingsPage() {
   const [logoUrl, setLogoUrl] = useState('');
   const [tagline, setTagline] = useState('');
   const [location, setLocation] = useState('');
+  const [address, setAddress] = useState('');
+  const [primaryColor, setPrimaryColor] = useState('#F97316');
+  const [secondaryColor, setSecondaryColor] = useState('#EA580C');
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [website, setWebsite] = useState('');
@@ -43,6 +46,9 @@ export default function AdminSettingsPage() {
     setLogoUrl(platform.logoUrl);
     setTagline(platform.tagline);
     setLocation(platform.location);
+    setAddress(platform.address || '');
+    setPrimaryColor(platform.primaryColor || '#F97316');
+    setSecondaryColor(platform.secondaryColor || '#EA580C');
     setContactEmail(platform.contactEmail);
     setContactPhone(platform.contactPhone);
     setWebsite(platform.socialLinks.website);
@@ -92,6 +98,9 @@ export default function AdminSettingsPage() {
           logoUrl,
           tagline,
           location,
+          address,
+          primaryColor,
+          secondaryColor,
           contactEmail,
           contactPhone,
           socialLinks: {
@@ -131,8 +140,8 @@ export default function AdminSettingsPage() {
             <BrandMark
               name={companyName || 'TableCraft'}
               logoUrl={logoUrl}
-              primaryColor="#0F172A"
-              secondaryColor="#0D9488"
+              primaryColor={primaryColor}
+              secondaryColor={secondaryColor}
               size="lg"
             />
             <div>
@@ -228,6 +237,19 @@ export default function AdminSettingsPage() {
               />
             </div>
 
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Full Address (shown on website footer &amp; contact pages)
+              </label>
+              <textarea
+                rows={2}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Street, Building, City, State, PIN code, Country"
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Contact Email</label>
               <input
@@ -247,6 +269,90 @@ export default function AdminSettingsPage() {
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
               />
             </div>
+          </div>
+        </section>
+
+        <section className="bg-white border border-slate-200/90 rounded-2xl p-6 space-y-5">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-950">
+              Website &amp; Dashboard Color Theme
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Primary and secondary accent colors applied live across the public website, admin dashboard, and login portals.
+            </p>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Primary Color</label>
+              <div className="flex gap-2">
+                <input
+                  type="color"
+                  value={primaryColor}
+                  onChange={(e) => setPrimaryColor(e.target.value)}
+                  className="w-11 h-10 rounded-xl border border-slate-300 cursor-pointer p-1 bg-white shrink-0"
+                  aria-label="Pick primary color"
+                />
+                <input
+                  type="text"
+                  value={primaryColor}
+                  onChange={(e) => setPrimaryColor(e.target.value)}
+                  placeholder="#F97316"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Secondary Color</label>
+              <div className="flex gap-2">
+                <input
+                  type="color"
+                  value={secondaryColor}
+                  onChange={(e) => setSecondaryColor(e.target.value)}
+                  className="w-11 h-10 rounded-xl border border-slate-300 cursor-pointer p-1 bg-white shrink-0"
+                  aria-label="Pick secondary color"
+                />
+                <input
+                  type="text"
+                  value={secondaryColor}
+                  onChange={(e) => setSecondaryColor(e.target.value)}
+                  placeholder="#EA580C"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-wrap items-center gap-4">
+            <p className="text-[11px] font-medium text-slate-500 w-full">Live Preview</p>
+            <button
+              type="button"
+              className="px-4 py-2 rounded-xl text-white text-xs font-bold shadow-sm"
+              style={{
+                background: `linear-gradient(90deg, ${primaryColor}, ${secondaryColor})`,
+              }}
+            >
+              Primary → Secondary
+            </button>
+            <span
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold"
+              style={{ backgroundColor: primaryColor, color: '#fff' }}
+            >
+              Accent Badge
+            </span>
+            <span
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border"
+              style={{ borderColor: primaryColor, color: primaryColor }}
+            >
+              Outlined Tag
+            </span>
+            <BrandMark
+              name={companyName || 'TableCraft'}
+              logoUrl={logoUrl}
+              primaryColor={primaryColor}
+              secondaryColor={secondaryColor}
+              size="sm"
+            />
           </div>
         </section>
 

@@ -11,6 +11,9 @@ const DEFAULT_PLATFORM: PlatformSettings = {
   logoUrl: '',
   tagline: 'Multi-Tenant Hospitality OS · QR Menus, Real-Time KOT, POS & CRM',
   location: '100 Feet Road, Indiranagar, Bengaluru 560038, India',
+  address: '',
+  primaryColor: '#F97316',
+  secondaryColor: '#EA580C',
   contactEmail: 'hello@tablecraft.io',
   contactPhone: '+91 80 4123 8900',
   socialLinks: {
@@ -33,6 +36,19 @@ function readCachedPlatform(): PlatformSettings {
   } catch {
     return DEFAULT_PLATFORM;
   }
+}
+
+function mixHexWithWhite(hex: string, weight: number): string {
+  const m = hex.trim().match(/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+  if (!m) return '#FFF4EB';
+  let h = m[1];
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const num = parseInt(h, 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  const mix = (c: number) => Math.round(c + (255 - c) * weight);
+  return `#${((mix(r) << 16) | (mix(g) << 8) | mix(b)).toString(16).padStart(6, '0')}`;
 }
 
 function readCachedVendors(): PublicVendorProfile[] {
@@ -118,6 +134,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void Promise.all([refreshPlatform(), refreshVendors()]);
   }, [refreshPlatform, refreshVendors]);
+
+  // Sync platform theme colors to global CSS variables used across the public site & dashboards
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement.style;
+    const primary = platform.primaryColor || '#F97316';
+    const secondary = platform.secondaryColor || '#EA580C';
+    root.setProperty('--tc-primary', primary);
+    root.setProperty('--tc-secondary', secondary);
+    root.setProperty('--tc-primary-soft', mixHexWithWhite(primary, 0.92));
+  }, [platform.primaryColor, platform.secondaryColor]);
 
   useWebSocket(['public:platform'], (evt) => {
     if (evt.type === 'platform:updated' && evt.payload) {

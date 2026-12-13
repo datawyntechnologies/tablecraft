@@ -969,6 +969,9 @@ export function defaultPlatformSettings(): PlatformSettings {
     logoUrl: '',
     tagline: 'Multi-Tenant Hospitality OS · QR Menus, Real-Time KOT, POS & CRM',
     location: '100 Feet Road, Indiranagar, Bengaluru 560038, India',
+    address: '',
+    primaryColor: '#F97316',
+    secondaryColor: '#EA580C',
     contactEmail: 'hello@tablecraft.io',
     contactPhone: '+91 80 4123 8900',
     socialLinks: {

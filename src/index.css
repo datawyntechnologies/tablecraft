@@ -6,6 +6,9 @@
     --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
     --font-sans: 'DM Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --tc-primary: #F97316;
+    --tc-secondary: #EA580C;
+    --tc-primary-soft: #FFF4EB;
   }
 
   html, body {

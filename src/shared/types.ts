@@ -425,6 +425,9 @@ export interface PlatformSettings {
   logoUrl: string;
   tagline: string;
   location: string;
+  address?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
   contactEmail: string;
   contactPhone: string;
   socialLinks: PlatformSocialLinks;

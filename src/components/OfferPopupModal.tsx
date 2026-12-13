@@ -7,6 +7,7 @@ interface OfferPopupModalProps {
   popup: OfferPopupConfig;
   currencySymbol?: string;
   primaryColor?: string;
+  secondaryColor?: string;
   onClose: () => void;
   onClaim?: (code: string) => void;
 }
@@ -16,6 +17,7 @@ export function OfferPopupModal({
   popup,
   currencySymbol = '₹',
   primaryColor = '#F97316',
+  secondaryColor = '#EA580C',
   onClose,
   onClaim,
 }: OfferPopupModalProps) {
@@ -74,7 +76,7 @@ export function OfferPopupModal({
 
           <div className="absolute inset-0 bg-gradient-to-t from-[#141416]/95 via-[#141416]/45 to-black/20 flex flex-col justify-between p-4 sm:p-5 text-white">
             <div className="flex items-start justify-between gap-2">
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#F97316] text-white text-xs font-bold shadow-sm">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--tc-primary)] text-white text-xs font-bold shadow-sm">
                 <Tag className="w-3 h-3" />
                 <span>{popup.kicker || 'Special Offer!'}</span>
               </span>
@@ -130,7 +132,7 @@ export function OfferPopupModal({
             }}
             className="w-full min-h-[46px] px-5 py-3 rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-all hover:brightness-105 active:scale-[0.99] shadow-md shadow-orange-500/20"
             style={{
-              background: `linear-gradient(135deg, ${ctaBg} 0%, #EA580C 100%)`,
+              background: `linear-gradient(135deg, ${ctaBg} 0%, ${secondaryColor} 100%)`,
             }}
           >
             <span>{popup.ctaLabel || 'Order Now'}</span>

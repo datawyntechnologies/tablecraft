@@ -103,7 +103,7 @@ export default function AdminOffersPage() {
           offers={specialOffers}
           popup={offerPopup}
           currencySymbol="₹"
-          primaryColor="#0F172A"
+          primaryColor={platform.primaryColor || '#0F172A'}
           scopeLabel="the main platform homepage (/) & offers page"
           onChangeOffers={setSpecialOffers}
           onChangePopup={setOfferPopup}

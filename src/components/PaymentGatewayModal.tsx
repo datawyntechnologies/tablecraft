@@ -471,7 +471,7 @@ export function PaymentGatewayModal({
                     <button
                       type="button"
                       onClick={copyUpiId}
-                      className="text-xs font-semibold text-[#F97316] inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-semibold text-[var(--tc-primary)] inline-flex items-center gap-1 cursor-pointer"
                     >
                       {copiedUpi ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       {copiedUpi ? 'Copied' : 'Copy'}

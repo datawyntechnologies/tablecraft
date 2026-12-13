@@ -69,7 +69,7 @@ export default function OffersPage() {
 
           <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-11 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
             <div className="space-y-2 max-w-xl">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F97316] text-white text-[11px] font-bold uppercase tracking-wider">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--tc-primary)] text-white text-[11px] font-bold uppercase tracking-wider">
                 <Flame className="w-3 h-3" />
                 Hot Deals &amp; Promo Codes
               </span>
@@ -85,7 +85,7 @@ export default function OffersPage() {
               <button
                 type="button"
                 onClick={() => setPopupOpen(true)}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:brightness-105 text-white text-xs sm:text-sm font-bold cursor-pointer shadow-lg shadow-orange-500/25 shrink-0"
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] hover:brightness-105 text-white text-xs sm:text-sm font-bold cursor-pointer shadow-lg shadow-orange-500/25 shrink-0"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>Open Special Offer Card</span>
@@ -99,12 +99,12 @@ export default function OffersPage() {
           <section className="space-y-4">
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-display text-lg sm:text-xl font-bold text-stone-950 flex items-center gap-2">
-                <Flame className="w-5 h-5 text-[#F97316] fill-[#F97316]" />
+                <Flame className="w-5 h-5 text-[var(--tc-primary)] fill-[var(--tc-primary)]" />
                 <span>Platform-Wide Offers</span>
               </h2>
               <Link
                 to="/restaurants"
-                className="text-xs sm:text-sm font-bold text-[#F97316] hover:text-[#EA580C] inline-flex items-center gap-1 whitespace-nowrap"
+                className="text-xs sm:text-sm font-bold text-[var(--tc-primary)] hover:text-[var(--tc-secondary)] inline-flex items-center gap-1 whitespace-nowrap"
               >
                 <span>Browse Restaurants</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -140,7 +140,7 @@ export default function OffersPage() {
                             className="w-full h-full object-cover"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-black/15" />
-                          <span className="absolute top-0 left-0 px-3.5 py-1.5 rounded-br-2xl bg-[#F97316] text-white font-display font-bold text-sm shadow-md tabular-nums">
+                          <span className="absolute top-0 left-0 px-3.5 py-1.5 rounded-br-2xl bg-[var(--tc-primary)] text-white font-display font-bold text-sm shadow-md tabular-nums">
                             {badgeLabel}
                           </span>
                         </div>
@@ -185,7 +185,7 @@ export default function OffersPage() {
                         </button>
                         <Link
                           to={`/restaurants?promo=${encodeURIComponent(offer.code)}`}
-                          className="flex-1 min-h-[40px] rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:brightness-105 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs"
+                          className="flex-1 min-h-[40px] rounded-xl bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] hover:brightness-105 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs"
                         >
                           <span>Order with Offer</span>
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -202,7 +202,7 @@ export default function OffersPage() {
           {vendorOfferCards.length > 0 && (
             <section className="space-y-4">
               <h2 className="font-display text-lg sm:text-xl font-bold text-stone-950 flex items-center gap-2">
-                <Tag className="w-5 h-5 text-[#F97316]" />
+                <Tag className="w-5 h-5 text-[var(--tc-primary)]" />
                 <span>Restaurant Specials</span>
               </h2>
 
@@ -224,7 +224,7 @@ export default function OffersPage() {
                           <span className="text-xs font-bold text-stone-600 truncate">
                             {vendor.settings.restaurantName}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md bg-[#FFF4EB] text-[#EA580C] font-mono text-[11px] font-bold shrink-0">
+                          <span className="px-2 py-0.5 rounded-md bg-[var(--tc-primary-soft)] text-[var(--tc-secondary)] font-mono text-[11px] font-bold shrink-0">
                             {badge}
                           </span>
                         </div>
@@ -240,7 +240,7 @@ export default function OffersPage() {
 
                       <Link
                         to={`/r/${vendor.slug}?table=T1&promo=${encodeURIComponent(offer.code)}`}
-                        className="w-full min-h-[40px] rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                        className="w-full min-h-[40px] rounded-xl bg-[var(--tc-primary)] hover:bg-[var(--tc-secondary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <span>Apply at {vendor.settings.restaurantName}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
@@ -262,7 +262,8 @@ export default function OffersPage() {
           open={popupOpen}
           popup={popupCfg}
           currencySymbol="₹"
-          primaryColor="#F97316"
+          primaryColor={platform.primaryColor || '#F97316'}
+          secondaryColor={platform.secondaryColor || '#EA580C'}
           onClose={() => setPopupOpen(false)}
           onClaim={(code) => {
             if (code) copyCode(code);

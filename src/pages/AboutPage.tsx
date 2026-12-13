@@ -79,7 +79,7 @@ export default function AboutPage() {
           />
 
           <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-14 max-w-3xl space-y-3">
-            <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#F97316] text-white text-[11px] font-bold uppercase tracking-wider">
+            <span className="inline-block px-2.5 py-0.5 rounded-full bg-[var(--tc-primary)] text-white text-[11px] font-bold uppercase tracking-wider">
               About {platform.companyName}
             </span>
             <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight leading-tight">
@@ -91,7 +91,7 @@ export default function AboutPage() {
             <div className="flex flex-wrap gap-3 pt-2">
               <Link
                 to="/restaurants"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white text-xs sm:text-sm font-bold hover:brightness-105 shadow-md"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] text-white text-xs sm:text-sm font-bold hover:brightness-105 shadow-md"
               >
                 <span>Explore Restaurants</span>
                 <ArrowRight className="w-4 h-4" />
@@ -125,10 +125,10 @@ export default function AboutPage() {
                   className="flex flex-col items-center text-center space-y-2.5 p-4 rounded-2xl bg-[#FAF6F0]/70 border border-stone-200/60"
                 >
                   <div className="relative">
-                    <div className="w-12 h-12 rounded-2xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center">
+                    <div className="w-12 h-12 rounded-2xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center">
                       <step.icon className="w-5 h-5" />
                     </div>
-                    <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#F97316] text-white font-mono text-[11px] font-bold flex items-center justify-center shadow-xs">
+                    <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[var(--tc-primary)] text-white font-mono text-[11px] font-bold flex items-center justify-center shadow-xs">
                       {step.num}
                     </span>
                   </div>
@@ -149,7 +149,7 @@ export default function AboutPage() {
               </h2>
               <div className="space-y-3 text-xs text-stone-600">
                 <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center shrink-0">
                     <QrCode className="w-4 h-4" />
                   </div>
                   <div>
@@ -158,7 +158,7 @@ export default function AboutPage() {
                   </div>
                 </div>
                 <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center shrink-0">
                     <ShoppingBag className="w-4 h-4" />
                   </div>
                   <div>
@@ -167,7 +167,7 @@ export default function AboutPage() {
                   </div>
                 </div>
                 <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center shrink-0">
                     <Bike className="w-4 h-4" />
                   </div>
                   <div>
@@ -184,7 +184,7 @@ export default function AboutPage() {
               </h2>
               <div className="space-y-3 text-xs text-stone-600">
                 <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center shrink-0">
                     <Smartphone className="w-4 h-4" />
                   </div>
                   <div>
@@ -193,7 +193,7 @@ export default function AboutPage() {
                   </div>
                 </div>
                 <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-4 h-4" />
                   </div>
                   <div>
@@ -224,25 +224,29 @@ export default function AboutPage() {
               </h2>
               <div className="space-y-2.5 text-xs text-stone-600">
                 <p className="flex items-start gap-2">
-                  <MapPin className="w-4 h-4 text-[#F97316] shrink-0 mt-0.5" />
-                  <span>{platform.location}</span>
+                  <MapPin className="w-4 h-4 text-[var(--tc-primary)] shrink-0 mt-0.5" />
+                  <span>
+                    {platform.address
+                      ? `${platform.address}, ${platform.location}`
+                      : platform.location}
+                  </span>
                 </p>
                 <p className="flex items-center gap-2">
-                  <Phone className="w-4 h-4 text-[#F97316] shrink-0" />
+                  <Phone className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                   <span>{platform.contactPhone}</span>
                 </p>
                 <p className="flex items-center gap-2">
-                  <Mail className="w-4 h-4 text-[#F97316] shrink-0" />
+                  <Mail className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                   <span className="break-all">{platform.contactEmail}</span>
                 </p>
                 {platform.socialLinks.website && (
                   <p className="flex items-center gap-2">
-                    <Globe className="w-4 h-4 text-[#F97316] shrink-0" />
+                    <Globe className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                     <a
                       href={platform.socialLinks.website}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-[#F97316] hover:underline break-all"
+                      className="text-[var(--tc-primary)] hover:underline break-all"
                     >
                       {platform.socialLinks.website}
                     </a>

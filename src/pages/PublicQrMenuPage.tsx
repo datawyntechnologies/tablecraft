@@ -655,7 +655,7 @@ export default function PublicQrMenuPage() {
           <p className="text-sm text-stone-600">{notFoundError || 'Restaurant not found.'}</p>
           <Link
             to="/"
-            className="inline-block px-5 py-2.5 rounded-xl bg-[#F97316] text-white text-sm font-bold"
+            className="inline-block px-5 py-2.5 rounded-xl bg-[var(--tc-primary)] text-white text-sm font-bold"
           >
             Return Home
           </Link>
@@ -831,7 +831,7 @@ export default function PublicQrMenuPage() {
             >
               <Bell className="w-4 h-4 text-stone-800 dark:text-stone-200" />
               {activeOffers.length > 0 && (
-                <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#F97316] text-white text-[9px] font-bold flex items-center justify-center">
+                <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--tc-primary)] text-white text-[9px] font-bold flex items-center justify-center">
                   {activeOffers.length}
                 </span>
               )}
@@ -965,7 +965,7 @@ export default function PublicQrMenuPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={`Search your favorite meal or dishes...`}
-              className="w-full h-11 pl-10 pr-9 rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-[#F97316]"
+              className="w-full h-11 pl-10 pr-9 rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-[var(--tc-primary)]"
             />
             {search && (
               <button
@@ -1012,7 +1012,7 @@ export default function PublicQrMenuPage() {
 
           <div className="relative z-10 w-full min-w-0 p-5 sm:p-8 lg:p-10 max-w-xl space-y-2.5 sm:space-y-3.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#F97316] text-white text-[10px] font-bold uppercase tracking-wider">
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-[var(--tc-primary)] text-white text-[10px] font-bold uppercase tracking-wider">
                 {vendor.settings.cuisineType}
               </span>
               {tableQueryParam && orderType === 'dine_in' && (
@@ -1164,7 +1164,7 @@ export default function PublicQrMenuPage() {
                               done
                                 ? 'bg-emerald-500 text-white'
                                 : active
-                                  ? 'bg-[#F97316] text-white ring-4 ring-orange-500/20'
+                                  ? 'bg-[var(--tc-primary)] text-white ring-4 ring-orange-500/20'
                                   : 'bg-stone-200 dark:bg-stone-800 text-stone-400'
                             }`}
                           >
@@ -1206,8 +1206,8 @@ export default function PublicQrMenuPage() {
 
                 {/* Right / Bottom Warm Amber ETA Card */}
                 <div className="lg:col-span-5 space-y-3">
-                  <div className="rounded-2xl bg-[#FFF6E9] dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900 p-4 flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-full bg-[#F97316]/15 text-[#F97316] flex items-center justify-center shrink-0">
+                  <div className="rounded-2xl bg-[var(--tc-primary-soft)] dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900 p-4 flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-full bg-[var(--tc-primary)]/15 text-[var(--tc-primary)] flex items-center justify-center shrink-0">
                       <Clock className="w-5 h-5" />
                     </div>
                     <div>
@@ -1346,7 +1346,7 @@ export default function PublicQrMenuPage() {
                           className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]"
                         />
                         {promoTag && (
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[#F97316] text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
+                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[var(--tc-primary)] text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
                             {promoTag}
                           </span>
                         )}
@@ -1445,7 +1445,7 @@ export default function PublicQrMenuPage() {
             {popupCfg?.enabled && (
               <div className="w-full max-w-full rounded-2xl bg-[#1A1614] text-white p-4 sm:p-6 flex items-center justify-between gap-3 sm:gap-4 overflow-hidden relative shadow-md">
                 <div className="space-y-1.5 min-w-0 flex-1 z-10">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#F97316]">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--tc-primary)]">
                     Exclusive Offer
                   </p>
                   <h3 className="font-display text-lg sm:text-2xl font-bold leading-tight">
@@ -1484,7 +1484,7 @@ export default function PublicQrMenuPage() {
             {activeOffers.length > 0 && (
               <div id="offers-strip" className="w-full min-w-0 space-y-3 pt-1">
                 <h2 className="font-display text-base sm:text-lg font-bold text-stone-950 dark:text-white flex items-center gap-2">
-                  <Tag className="w-4 h-4 text-[#F97316]" />
+                  <Tag className="w-4 h-4 text-[var(--tc-primary)]" />
                   <span>Available Promo Codes</span>
                 </h2>
                 <div className="w-full max-w-full flex gap-3 overflow-x-auto snap-x pb-1 sm:grid sm:grid-cols-2 sm:overflow-visible">
@@ -1685,7 +1685,7 @@ export default function PublicQrMenuPage() {
                       </span>
                     </div>
                     {discountAmount > 0 && (
-                      <div className="flex justify-between text-[#F97316] font-semibold">
+                      <div className="flex justify-between text-[var(--tc-primary)] font-semibold">
                         <span>Promo Discount ({appliedPromoCode})</span>
                         <span className="font-mono tabular-nums">
                           -{cur}
@@ -1743,7 +1743,7 @@ export default function PublicQrMenuPage() {
             </h3>
             <p>{vendor.settings.cuisineType}</p>
             <p className="flex items-start gap-1.5 min-w-0">
-              <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#F97316]" />
+              <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--tc-primary)]" />
               <span className="min-w-0 break-words">{vendor.settings.address}</span>
             </p>
           </div>
@@ -1752,11 +1752,11 @@ export default function PublicQrMenuPage() {
               Hours &amp; Contact
             </h3>
             <p className="flex items-center gap-1.5 min-w-0">
-              <Clock className="w-3.5 h-3.5 shrink-0 text-[#F97316]" />
+              <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--tc-primary)]" />
               <span className="min-w-0 break-words">{vendor.settings.openingHours}</span>
             </p>
             <p className="flex items-center gap-1.5 min-w-0">
-              <Phone className="w-3.5 h-3.5 shrink-0 text-[#F97316]" />
+              <Phone className="w-3.5 h-3.5 shrink-0 text-[var(--tc-primary)]" />
               <span className="min-w-0 break-all">{vendor.settings.phone}</span>
             </p>
             <p className="break-all">{vendor.settings.supportEmail}</p>
@@ -2009,7 +2009,7 @@ export default function PublicQrMenuPage() {
                                     type="checkbox"
                                     checked={checked}
                                     onChange={() => toggleCartItemModifier(item.key, mod)}
-                                    className="w-3.5 h-3.5 accent-[#F97316]"
+                                    className="w-3.5 h-3.5 accent-[var(--tc-primary)]"
                                   />
                                   <span>{mod.name}</span>
                                 </span>
@@ -2222,7 +2222,7 @@ export default function PublicQrMenuPage() {
                   </span>
                 </div>
                 {discountAmount > 0 && (
-                  <div className="flex justify-between text-xs text-[#F97316] font-semibold">
+                  <div className="flex justify-between text-xs text-[var(--tc-primary)] font-semibold">
                     <span>Promo Discount</span>
                     <span className="font-mono tabular-nums">
                       -{cur}

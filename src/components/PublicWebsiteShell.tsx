@@ -67,8 +67,8 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
           <BrandMark
             name={platform.companyName}
             logoUrl={platform.logoUrl}
-            primaryColor="#F97316"
-            secondaryColor="#EA580C"
+            primaryColor={platform.primaryColor || '#F97316'}
+            secondaryColor={platform.secondaryColor || '#EA580C'}
             size="sm"
           />
           <span className="truncate max-w-[155px] sm:max-w-none">{platform.companyName}</span>
@@ -86,7 +86,7 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
                 to={item.to}
                 className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                   active
-                    ? 'text-white border-b-2 border-[#F97316]'
+                    ? 'text-white border-b-2 border-[var(--tc-primary)]'
                     : 'hover:text-white border-b-2 border-transparent'
                 }`}
               >
@@ -113,7 +113,7 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
             title="Scan Table QR"
             className="h-9 px-2.5 sm:px-3 rounded-full bg-white/10 hover:bg-white/15 text-stone-200 inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors"
           >
-            <QrCode className="w-4 h-4 text-[#F97316]" />
+            <QrCode className="w-4 h-4 text-[var(--tc-primary)]" />
             <span className="hidden sm:inline">Scan QR</span>
           </button>
           <button
@@ -127,7 +127,7 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
           <Link
             to="/login"
             onClick={() => setMobileMenuOpen(false)}
-            className="px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:brightness-105 rounded-lg transition-all whitespace-nowrap shrink-0 shadow-sm shadow-orange-500/25"
+            className="px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] hover:brightness-105 rounded-lg transition-all whitespace-nowrap shrink-0 shadow-sm shadow-orange-500/25"
           >
             Login
           </Link>
@@ -158,7 +158,7 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
                 onClick={() => setMobileMenuOpen(false)}
                 className={`block px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
                   active
-                    ? 'bg-[#F97316]/15 text-[#F97316]'
+                    ? 'bg-[var(--tc-primary)]/15 text-[var(--tc-primary)]'
                     : 'text-stone-200 hover:bg-white/5 hover:text-white'
                 }`}
               >
@@ -174,7 +174,7 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
             }}
             className="w-full px-3 py-2.5 rounded-xl text-sm font-semibold text-left text-stone-200 hover:bg-white/5 hover:text-white flex items-center gap-2 cursor-pointer"
           >
-            <QrCode className="w-4 h-4 text-[#F97316]" />
+            <QrCode className="w-4 h-4 text-[var(--tc-primary)]" />
             <span>Scan Table QR</span>
           </button>
           <div className="pt-2 mt-2 border-t border-white/10 grid grid-cols-2 gap-2">
@@ -217,8 +217,8 @@ export function PublicWebsiteFooter() {
               <BrandMark
                 name={platform.companyName}
                 logoUrl={platform.logoUrl}
-                primaryColor="#F97316"
-                secondaryColor="#EA580C"
+                primaryColor={platform.primaryColor || '#F97316'}
+                secondaryColor={platform.secondaryColor || '#EA580C'}
                 size="sm"
               />
               <span className="font-display text-lg font-bold text-white truncate">
@@ -234,16 +234,18 @@ export function PublicWebsiteFooter() {
           <div className="space-y-2.5 text-xs min-w-0">
             <h3 className="font-display text-sm font-bold text-white">Contact Us</h3>
             <p className="flex items-center gap-2 text-stone-300">
-              <Phone className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+              <Phone className="w-3.5 h-3.5 text-[var(--tc-primary)] shrink-0" />
               <span className="break-all">{platform.contactPhone}</span>
             </p>
             <p className="flex items-center gap-2 text-stone-300">
-              <Mail className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+              <Mail className="w-3.5 h-3.5 text-[var(--tc-primary)] shrink-0" />
               <span className="break-all">{platform.contactEmail}</span>
             </p>
             <p className="flex items-start gap-2 text-stone-400">
-              <MapPin className="w-3.5 h-3.5 text-[#F97316] shrink-0 mt-0.5" />
-              <span className="break-words">{platform.location}</span>
+              <MapPin className="w-3.5 h-3.5 text-[var(--tc-primary)] shrink-0 mt-0.5" />
+              <span className="break-words">
+                {platform.address ? `${platform.address}, ${platform.location}` : platform.location}
+              </span>
             </p>
 
             <div className="flex items-center gap-2 pt-1.5">
@@ -253,7 +255,7 @@ export function PublicWebsiteFooter() {
                   target="_blank"
                   rel="noreferrer"
                   aria-label="Website"
-                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[#F97316] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[var(--tc-primary)] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
                 >
                   <Globe className="w-3.5 h-3.5" />
                 </a>
@@ -264,7 +266,7 @@ export function PublicWebsiteFooter() {
                   target="_blank"
                   rel="noreferrer"
                   aria-label="Instagram"
-                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[#F97316] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[var(--tc-primary)] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
                 >
                   <Instagram className="w-3.5 h-3.5" />
                 </a>
@@ -275,7 +277,7 @@ export function PublicWebsiteFooter() {
                   target="_blank"
                   rel="noreferrer"
                   aria-label="Twitter"
-                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[#F97316] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[var(--tc-primary)] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
                 >
                   <Twitter className="w-3.5 h-3.5" />
                 </a>
@@ -286,7 +288,7 @@ export function PublicWebsiteFooter() {
                   target="_blank"
                   rel="noreferrer"
                   aria-label="LinkedIn"
-                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[#F97316] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-[var(--tc-primary)] text-stone-200 hover:text-white flex items-center justify-center transition-colors"
                 >
                   <Linkedin className="w-3.5 h-3.5" />
                 </a>
@@ -299,32 +301,32 @@ export function PublicWebsiteFooter() {
             <h3 className="font-display text-sm font-bold text-white">Quick Links</h3>
             <ul className="space-y-2 text-stone-300">
               <li>
-                <Link to="/" className="hover:text-[#F97316] transition-colors">
+                <Link to="/" className="hover:text-[var(--tc-primary)] transition-colors">
                   Home
                 </Link>
               </li>
               <li>
-                <Link to="/restaurants" className="hover:text-[#F97316] transition-colors">
+                <Link to="/restaurants" className="hover:text-[var(--tc-primary)] transition-colors">
                   Restaurants
                 </Link>
               </li>
               <li>
-                <Link to="/offers" className="hover:text-[#F97316] transition-colors">
+                <Link to="/offers" className="hover:text-[var(--tc-primary)] transition-colors">
                   Offers
                 </Link>
               </li>
               <li>
-                <Link to="/about" className="hover:text-[#F97316] transition-colors">
+                <Link to="/about" className="hover:text-[var(--tc-primary)] transition-colors">
                   About
                 </Link>
               </li>
               <li>
-                <Link to="/vendor/login" className="hover:text-[#F97316] transition-colors">
+                <Link to="/vendor/login" className="hover:text-[var(--tc-primary)] transition-colors">
                   Vendor Login
                 </Link>
               </li>
               <li>
-                <Link to="/admin/login" className="hover:text-[#F97316] transition-colors">
+                <Link to="/admin/login" className="hover:text-[var(--tc-primary)] transition-colors">
                   Super Admin Login
                 </Link>
               </li>
@@ -368,7 +370,7 @@ export function PublicMobileBottomNav() {
       <Link
         to="/restaurants"
         className={`min-h-[44px] flex flex-col items-center justify-center ${
-          isRestaurants || location.pathname === '/' ? 'text-[#F97316]' : 'text-stone-600'
+          isRestaurants || location.pathname === '/' ? 'text-[var(--tc-primary)]' : 'text-stone-600'
         }`}
       >
         <UtensilsCrossed className="w-4 h-4" />
@@ -377,7 +379,7 @@ export function PublicMobileBottomNav() {
       <Link
         to="/offers"
         className={`min-h-[44px] flex flex-col items-center justify-center ${
-          isOffers ? 'text-[#F97316]' : 'text-stone-600'
+          isOffers ? 'text-[var(--tc-primary)]' : 'text-stone-600'
         }`}
       >
         <Tag className="w-4 h-4" />
@@ -386,7 +388,7 @@ export function PublicMobileBottomNav() {
       <Link
         to="/about"
         className={`min-h-[44px] flex flex-col items-center justify-center ${
-          isAbout ? 'text-[#F97316]' : 'text-stone-600'
+          isAbout ? 'text-[var(--tc-primary)]' : 'text-stone-600'
         }`}
       >
         <Info className="w-4 h-4" />

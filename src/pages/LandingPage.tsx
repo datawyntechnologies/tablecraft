@@ -265,11 +265,11 @@ export default function LandingPage() {
                         onClick={() => handleModeClick(mode.key)}
                         className={`min-w-0 rounded-2xl p-2.5 sm:p-4 text-center backdrop-blur-md border transition-all cursor-pointer ${
                           active
-                            ? 'bg-white/18 border-[#F97316] ring-1 ring-[#F97316]/60 shadow-lg'
+                            ? 'bg-white/18 border-[var(--tc-primary)] ring-1 ring-[var(--tc-primary)]/60 shadow-lg'
                             : 'bg-white/10 hover:bg-white/15 border-white/15'
                         }`}
                       >
-                        <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#F97316] text-white mx-auto flex items-center justify-center mb-2 shadow-sm">
+                        <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[var(--tc-primary)] text-white mx-auto flex items-center justify-center mb-2 shadow-sm">
                           <mode.icon className="w-4 h-4 sm:w-5 sm:h-5" />
                         </div>
                         <p className="font-display font-bold text-xs sm:text-sm text-white leading-tight truncate">
@@ -286,7 +286,7 @@ export default function LandingPage() {
                 {/* 3-Column Metrics Row */}
                 <div className="flex flex-wrap items-center gap-6 sm:gap-9 pt-2 border-t border-white/15 max-w-[440px]">
                   <div className="flex items-center gap-2">
-                    <Utensils className="w-4 h-4 text-[#F97316] shrink-0" />
+                    <Utensils className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                     <div>
                       <p className="font-mono text-sm sm:text-base font-bold text-white tabular-nums leading-none">
                         {Math.max(vendors.length, 3)}+
@@ -295,7 +295,7 @@ export default function LandingPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Users className="w-4 h-4 text-[#F97316] shrink-0" />
+                    <Users className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                     <div>
                       <p className="font-mono text-sm sm:text-base font-bold text-white tabular-nums leading-none">
                         1M+
@@ -304,7 +304,7 @@ export default function LandingPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Star className="w-4 h-4 text-[#F97316] fill-[#F97316] shrink-0" />
+                    <Star className="w-4 h-4 text-[var(--tc-primary)] fill-[var(--tc-primary)] shrink-0" />
                     <div>
                       <p className="font-mono text-sm sm:text-base font-bold text-white tabular-nums leading-none">
                         4.8
@@ -331,7 +331,7 @@ export default function LandingPage() {
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-black/15 p-3.5 flex flex-col justify-between text-white">
                         <div className="flex items-start justify-between gap-2">
-                          <span className="inline-block px-2.5 py-1 rounded-md bg-[#F97316] text-white text-[11px] font-bold shadow-sm">
+                          <span className="inline-block px-2.5 py-1 rounded-md bg-[var(--tc-primary)] text-white text-[11px] font-bold shadow-sm">
                             {popupCfg.kicker || 'Special Offer!'}
                           </span>
                           <button
@@ -364,7 +364,7 @@ export default function LandingPage() {
                       <button
                         type="button"
                         onClick={() => handleSelectPromo(popupCfg.code || 'DIRECT20')}
-                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:brightness-105 text-white text-xs font-bold cursor-pointer transition-all shadow-sm shadow-orange-500/20"
+                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] hover:brightness-105 text-white text-xs font-bold cursor-pointer transition-all shadow-sm shadow-orange-500/20"
                       >
                         Order Now
                       </button>
@@ -372,7 +372,7 @@ export default function LandingPage() {
                   </div>
                 ) : (
                   <div className="w-full max-w-[330px] rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 p-6 text-white space-y-3">
-                    <p className="text-xs font-semibold text-[#F97316] uppercase tracking-wider">
+                    <p className="text-xs font-semibold text-[var(--tc-primary)] uppercase tracking-wider">
                       Instant Hospitality OS
                     </p>
                     <p className="font-display text-xl font-bold leading-snug">
@@ -381,7 +381,7 @@ export default function LandingPage() {
                     <div className="flex flex-wrap gap-2 pt-1">
                       <Link
                         to="/vendor/login"
-                        className="px-4 py-2 rounded-xl bg-[#F97316] text-white text-xs font-bold hover:brightness-105"
+                        className="px-4 py-2 rounded-xl bg-[var(--tc-primary)] text-white text-xs font-bold hover:brightness-105"
                       >
                         Vendor Console
                       </Link>
@@ -407,7 +407,7 @@ export default function LandingPage() {
           {selectedPromoCode && (
             <div className="px-4 py-2.5 rounded-2xl bg-white border border-orange-200 flex items-center justify-between gap-3 text-xs sm:text-sm shadow-xs">
               <div className="flex items-center gap-2 text-stone-800">
-                <Check className="w-4 h-4 text-[#F97316] shrink-0" />
+                <Check className="w-4 h-4 text-[var(--tc-primary)] shrink-0" />
                 <span>
                   Promo code{' '}
                   <strong className="font-mono text-stone-950">{selectedPromoCode}</strong>{' '}
@@ -429,12 +429,12 @@ export default function LandingPage() {
             <div id="offers" className="lg:col-span-6 min-w-0 space-y-3.5">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-stone-950 flex items-center gap-2 min-w-0">
-                  <Flame className="w-5 h-5 text-[#F97316] fill-[#F97316] shrink-0" />
+                  <Flame className="w-5 h-5 text-[var(--tc-primary)] fill-[var(--tc-primary)] shrink-0" />
                   <span className="truncate">Featured Offers</span>
                 </h2>
                 <Link
                   to="/offers"
-                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#F97316] hover:text-[#EA580C] whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[var(--tc-primary)] hover:text-[var(--tc-secondary)] whitespace-nowrap shrink-0"
                 >
                   <span>View All</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -461,7 +461,7 @@ export default function LandingPage() {
                         type="button"
                         onClick={() => handleSelectPromo(offer.code)}
                         className={`w-[165px] shrink-0 sm:w-auto sm:shrink snap-start h-44 sm:h-48 rounded-2xl relative overflow-hidden group text-left shadow-sm hover:shadow-md transition-all cursor-pointer ${
-                          isSelected ? 'ring-2 ring-[#F97316] ring-offset-2 ring-offset-[#FAF6F0]' : ''
+                          isSelected ? 'ring-2 ring-[var(--tc-primary)] ring-offset-2 ring-offset-[#FAF6F0]' : ''
                         }`}
                       >
                         <img
@@ -476,7 +476,7 @@ export default function LandingPage() {
                           aria-hidden="true"
                         />
                         {/* Top-left bright orange discount tag */}
-                        <span className="absolute top-0 left-0 px-3 py-1.5 rounded-br-2xl bg-[#F97316] text-white font-display font-bold text-sm sm:text-base shadow-md tabular-nums">
+                        <span className="absolute top-0 left-0 px-3 py-1.5 rounded-br-2xl bg-[var(--tc-primary)] text-white font-display font-bold text-sm sm:text-base shadow-md tabular-nums">
                           {badgeLabel}
                         </span>
                         {/* Bottom floating white promo code pill */}
@@ -503,7 +503,7 @@ export default function LandingPage() {
                 </h2>
                 <Link
                   to="/restaurants"
-                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#F97316] hover:text-[#EA580C] whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[var(--tc-primary)] hover:text-[var(--tc-secondary)] whitespace-nowrap shrink-0"
                 >
                   <span>View All</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -519,7 +519,7 @@ export default function LandingPage() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter restaurants by name or cuisine..."
-                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#F97316]"
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tc-primary)]"
                   />
                   {searchQuery && (
                     <button
@@ -577,7 +577,7 @@ export default function LandingPage() {
 
                         <Link
                           to={targetUrl}
-                          className="w-full py-2 rounded-full bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-bold text-center transition-colors shadow-xs whitespace-nowrap"
+                          className="w-full py-2 rounded-full bg-[var(--tc-primary)] hover:bg-[var(--tc-secondary)] text-white text-xs font-bold text-center transition-colors shadow-xs whitespace-nowrap"
                         >
                           Order Now
                         </Link>
@@ -606,10 +606,10 @@ export default function LandingPage() {
                   className="flex flex-col items-center text-center space-y-2.5 px-2"
                 >
                   <div className="relative">
-                    <div className="w-12 h-12 rounded-2xl bg-[#FFF4EB] text-[#F97316] flex items-center justify-center">
+                    <div className="w-12 h-12 rounded-2xl bg-[var(--tc-primary-soft)] text-[var(--tc-primary)] flex items-center justify-center">
                       <step.icon className="w-5 h-5" />
                     </div>
-                    <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#F97316] text-white font-mono text-[11px] font-bold flex items-center justify-center shadow-xs">
+                    <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[var(--tc-primary)] text-white font-mono text-[11px] font-bold flex items-center justify-center shadow-xs">
                       {step.num}
                     </span>
                   </div>
@@ -634,7 +634,8 @@ export default function LandingPage() {
           open={offerPopupOpen}
           popup={popupCfg}
           currencySymbol="₹"
-          primaryColor="#F97316"
+          primaryColor={platform.primaryColor || '#F97316'}
+          secondaryColor={platform.secondaryColor || '#EA580C'}
           onClose={() => setOfferPopupOpen(false)}
           onClaim={(code) => handleSelectPromo(code)}
         />

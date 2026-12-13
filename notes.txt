@@ -1,2 +1,2 @@
-1. Add delete feature manage vendor page and in the crm  & customer page. and delete want to work with the confirmation modal popup
-2. When creating the vendor page admin can able to add his logo as url or as upload file
+1. when vendor adding the menu he can able to add Dietary Tag dynamically
+2. add image upload option in the Dish Image Preset or URL

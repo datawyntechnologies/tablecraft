@@ -231,7 +231,7 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
       >
         <div className="px-5 py-4 border-b border-stone-200 flex items-center justify-between bg-[#141416] text-white">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#F97316] text-white flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-[var(--tc-primary)] text-white flex items-center justify-center shrink-0">
               <QrCode className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -264,7 +264,7 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
                 />
                 <canvas ref={canvasRef} className="hidden" />
                 <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                  <div className="w-44 h-44 rounded-2xl border-2 border-[#F97316] shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
+                  <div className="w-44 h-44 rounded-2xl border-2 border-[var(--tc-primary)] shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
                 </div>
                 <button
                   type="button"
@@ -279,14 +279,14 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
                 <button
                   type="button"
                   onClick={startCamera}
-                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[var(--tc-primary)] to-[var(--tc-secondary)] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
                 >
                   <Camera className="w-4 h-4" />
                   <span>Open Camera Scanner</span>
                 </button>
 
                 <label className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
-                  <Upload className="w-4 h-4 text-[#F97316]" />
+                  <Upload className="w-4 h-4 text-[var(--tc-primary)]" />
                   <span>Upload QR Image</span>
                   <input
                     type="file"
@@ -313,7 +313,7 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
           {/* Direct Table Selection / Paste URL */}
           <form onSubmit={handleManualGo} className="space-y-3.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
-              <Sparkles className="w-3.5 h-3.5 text-[#F97316]" />
+              <Sparkles className="w-3.5 h-3.5 text-[var(--tc-primary)]" />
               <span>Or Select Your Restaurant &amp; Table</span>
             </div>
 

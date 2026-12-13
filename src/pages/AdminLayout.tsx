@@ -97,8 +97,8 @@ export default function AdminLayout({
               <BrandMark
                 name={platform.companyName}
                 logoUrl={platform.logoUrl}
-                primaryColor="#0F172A"
-                secondaryColor="#0D9488"
+                primaryColor={platform.primaryColor || '#0F172A'}
+                secondaryColor={platform.secondaryColor || '#0D9488'}
                 size="sm"
               />
               <div className="min-w-0">
@@ -189,8 +189,8 @@ export default function AdminLayout({
                   <BrandMark
                     name={platform.companyName}
                     logoUrl={platform.logoUrl}
-                    primaryColor="#0F172A"
-                    secondaryColor="#0D9488"
+                    primaryColor={platform.primaryColor || '#0F172A'}
+                    secondaryColor={platform.secondaryColor || '#0D9488'}
                     size="sm"
                   />
                   <span className="font-display text-sm font-bold text-white truncate">
