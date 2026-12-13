@@ -153,8 +153,8 @@ export function createInitialSeedState(): DatabaseState {
       id: 'admin-1',
       email: 'dw@tablecraft.com',
       username: 'superadmin',
-      name: 'Elena Vance (Platform Owner)',
-      passwordHash: hashPassword('Dw@2026'),
+      name: 'Datawyn Technologies (Platform Owner)',
+      passwordHash: hashPassword('Dw@1328'),
     },
   ];
 
