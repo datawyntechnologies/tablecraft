@@ -57,10 +57,13 @@ export default function VendorReviewsPage() {
     status: ReviewStatus;
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Review | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
 
   const canApprove = can('reviews', 'approve');
   const canHide = can('reviews', 'hide');
   const canReply = can('reviews', 'reply');
+  const canDeleteReview = can('reviews', 'delete');
 
   const load = useCallback(async () => {
     try {
@@ -182,6 +185,37 @@ export default function VendorReviewsPage() {
     }
   };
 
+  const allFilteredSelected = filtered.length > 0 && filtered.every((r) => selectedIds.includes(r.id));
+
+  const toggleSelectReview = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllReviews = () => {
+    setSelectedIds(allFilteredSelected ? [] : filtered.map((r) => r.id));
+  };
+
+  const deleteReviewsBulk = async () => {
+    if (!bulkDeleteIds) return;
+    setBusyId('bulk');
+    setError('');
+    try {
+      const results = await Promise.allSettled(
+        bulkDeleteIds.map((id) => apiFetch(`/api/vendor/reviews/${id}`, { method: 'DELETE' }))
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      const succeededIds = new Set(bulkDeleteIds.filter((_, i) => results[i].status === 'fulfilled'));
+      setReviews((prev) => prev.filter((r) => !succeededIds.has(r.id)));
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+      setBulkDeleteIds(null);
+      if (failed > 0) {
+        setError(`${failed} review(s) could not be deleted.`);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <VendorLayout moduleKey="reviews" title="Reviews & Feedback">
       <div className="space-y-5">
@@ -253,6 +287,31 @@ export default function VendorReviewsPage() {
           </div>
         </div>
 
+        {/* Bulk select bar */}
+        {canDeleteReview && filtered.length > 0 && (
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allFilteredSelected}
+                onChange={toggleSelectAllReviews}
+                className="w-4 h-4 accent-slate-900 cursor-pointer"
+              />
+              Select all ({filtered.length})
+            </label>
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBulkDeleteIds(selectedIds)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Selected ({selectedIds.length})
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Review list */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           {loading ? (
@@ -267,9 +326,24 @@ export default function VendorReviewsPage() {
                 const st = STATUS_STYLES[r.status];
                 const busy = busyId === r.id;
                 return (
-                  <li key={r.id} className="p-4 sm:p-5 space-y-3">
+                  <li
+                    key={r.id}
+                    className={`p-4 sm:p-5 space-y-3 rounded-lg ${
+                      selectedIds.includes(r.id) ? 'bg-red-50/50 ring-1 ring-red-200' : ''
+                    }`}
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex items-start gap-2.5">
+                        {canDeleteReview && (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(r.id)}
+                            onChange={() => toggleSelectReview(r.id)}
+                            className="mt-1 w-4 h-4 accent-slate-900 cursor-pointer shrink-0"
+                            aria-label={`Select review by ${r.customerName}`}
+                          />
+                        )}
+                        <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="font-semibold text-slate-900 truncate">{r.customerName}</p>
                           <Stars value={r.rating} />
@@ -282,6 +356,7 @@ export default function VendorReviewsPage() {
                           {r.customerPhone ? ` · ${r.customerPhone}` : ''}
                           {r.customerEmail ? ` · ${r.customerEmail}` : ''}
                         </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0 flex-wrap">
                         {r.status !== 'published' && canApprove && (
@@ -314,7 +389,7 @@ export default function VendorReviewsPage() {
                             Move to Pending
                           </button>
                         )}
-                        {canHide && (
+                        {canDeleteReview && (
                           <button
                             type="button"
                             disabled={busy}
@@ -437,6 +512,17 @@ export default function VendorReviewsPage() {
         deleting={busyId === deleteTarget?.id}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={deleteReview}
+      />
+
+      <ConfirmDeleteModal
+        open={Boolean(bulkDeleteIds)}
+        title="Delete Selected Reviews"
+        itemName={`${bulkDeleteIds?.length ?? 0} review(s)`}
+        description="This permanently removes the selected reviews from your dashboard. This cannot be undone."
+        confirmLabel="Delete Reviews"
+        deleting={busyId === 'bulk'}
+        onCancel={() => setBulkDeleteIds(null)}
+        onConfirm={deleteReviewsBulk}
       />
     </VendorLayout>
   );

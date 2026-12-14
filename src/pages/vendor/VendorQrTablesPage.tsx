@@ -29,6 +29,8 @@ export default function VendorQrTablesPage() {
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<DiningTable | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
 
   useEffect(() => {
     if (!vendor) return;
@@ -85,6 +87,31 @@ export default function VendorQrTablesPage() {
     }
   };
 
+  const allTablesSelected = tables.length > 0 && tables.every((t) => selectedIds.includes(t.id));
+
+  const toggleSelectTable = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllTables = () => {
+    setSelectedIds(allTablesSelected ? [] : tables.map((t) => t.id));
+  };
+
+  const handleBulkDeleteTables = async () => {
+    if (!bulkDeleteIds) return;
+    setDeleting(true);
+    try {
+      const results = await Promise.allSettled(
+        bulkDeleteIds.map((id) => apiFetch(`/api/vendor/tables/${id}`, { method: 'DELETE' }))
+      );
+      const succeededIds = bulkDeleteIds.filter((_, i) => results[i].status === 'fulfilled');
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
+      setBulkDeleteIds(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const copyTableLink = (id: string, path: string) => {
     const fullUrl = `${window.location.origin}${path}`;
     if (navigator.clipboard) {
@@ -105,7 +132,19 @@ export default function VendorQrTablesPage() {
                 Each table generates a unique scannable QR code linked directly to your menu ordering storefront.
               </p>
             </div>
-            <ViewToggle mode={viewMode} onChange={setViewMode} />
+            <div className="flex items-center gap-2">
+              {canDeleteTable && selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBulkDeleteIds(selectedIds)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Selected ({selectedIds.length})
+                </button>
+              )}
+              <ViewToggle mode={viewMode} onChange={setViewMode} />
+            </div>
           </div>
 
           {canCreateTable && (
@@ -176,12 +215,23 @@ export default function VendorQrTablesPage() {
                   key={t.id}
                   className="p-4 rounded-xl border border-slate-200 bg-white flex flex-col items-center text-center justify-between"
                 >
-                  <div className="w-full flex items-start justify-between">
-                    <div className="text-left min-w-0">
-                      <p className="font-display font-bold text-slate-950">{t.number}</p>
-                      <p className="text-xs text-slate-500 truncate">
-                        {t.label} · {t.zone}
-                      </p>
+                  <div className="w-full flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {canDeleteTable && (
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(t.id)}
+                          onChange={() => toggleSelectTable(t.id)}
+                          className="mt-1 w-4 h-4 accent-slate-900 cursor-pointer shrink-0"
+                          aria-label={`Select table ${t.number}`}
+                        />
+                      )}
+                      <div className="text-left min-w-0">
+                        <p className="font-display font-bold text-slate-950">{t.number}</p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {t.label} · {t.zone}
+                        </p>
+                      </div>
                     </div>
                     {canDeleteTable && (
                     <button
@@ -262,6 +312,17 @@ export default function VendorQrTablesPage() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    {canDeleteTable && (
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          checked={allTablesSelected}
+                          onChange={toggleSelectAllTables}
+                          className="w-4 h-4 accent-slate-900 cursor-pointer"
+                          aria-label="Select all tables"
+                        />
+                      </th>
+                    )}
                     <th className="py-3 px-4">QR</th>
                     <th className="py-3 px-4">Table</th>
                     <th className="py-3 px-4">Zone</th>
@@ -277,7 +338,23 @@ export default function VendorQrTablesPage() {
                     const qr = qrMap[t.id];
                     const isCopied = copiedId === t.id;
                     return (
-                      <tr key={t.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr
+                        key={t.id}
+                        className={`hover:bg-slate-50/80 transition-colors ${
+                          selectedIds.includes(t.id) ? 'bg-red-50/40' : ''
+                        }`}
+                      >
+                        {canDeleteTable && (
+                          <td className="py-2.5 pl-4 pr-2">
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.includes(t.id)}
+                              onChange={() => toggleSelectTable(t.id)}
+                              className="w-4 h-4 accent-slate-900 cursor-pointer"
+                              aria-label={`Select table ${t.number}`}
+                            />
+                          </td>
+                        )}
                         <td className="py-2.5 px-4">
                           {qr ? (
                             <img
@@ -378,6 +455,17 @@ export default function VendorQrTablesPage() {
         deleting={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
+      />
+
+      <ConfirmDeleteModal
+        open={Boolean(bulkDeleteIds)}
+        title="Delete Selected Tables"
+        itemName={`${bulkDeleteIds?.length ?? 0} table(s)`}
+        description="This permanently removes the selected tables and their QR codes. Guests scanning old printed QR codes will default to general table selection. This cannot be undone."
+        confirmLabel="Delete Tables"
+        deleting={deleting}
+        onCancel={() => setBulkDeleteIds(null)}
+        onConfirm={handleBulkDeleteTables}
       />
     </VendorLayout>
   );

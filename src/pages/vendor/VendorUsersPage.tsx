@@ -58,6 +58,10 @@ export default function VendorUsersPage() {
   const [roleModal, setRoleModal] = useState<RoleDraft | null>(null);
   const [deleteUserTarget, setDeleteUserTarget] = useState<StaffUser | null>(null);
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<VendorRole | null>(null);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
+  const [bulkDeleteUsersOpen, setBulkDeleteUsersOpen] = useState(false);
+  const [bulkDeleteRolesOpen, setBulkDeleteRolesOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const canCreate = can('users', 'create');
@@ -88,6 +92,57 @@ export default function VendorUsersPage() {
   }, [load]);
 
   const roleNameById = useMemo(() => new Map(roles.map((r) => [r.id, r.name])), [roles]);
+
+  const deletableUsers = users.filter((u) => currentUserId !== u.id);
+  const allUsersSelected = deletableUsers.length > 0 && deletableUsers.every((u) => selectedUserIds.includes(u.id));
+  const toggleSelectUser = (id: string) =>
+    setSelectedUserIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleSelectAllUsers = () =>
+    setSelectedUserIds(allUsersSelected ? [] : deletableUsers.map((u) => u.id));
+
+  const allRolesSelected = roles.length > 0 && roles.every((r) => selectedRoleIds.includes(r.id));
+  const toggleSelectRole = (id: string) =>
+    setSelectedRoleIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleSelectAllRoles = () =>
+    setSelectedRoleIds(allRolesSelected ? [] : roles.map((r) => r.id));
+
+  const bulkDeleteUsers = async () => {
+    setBusy(true);
+    try {
+      const results = await Promise.allSettled(
+        selectedUserIds.map((id) => apiFetch(`/api/vendor/users/${id}`, { method: 'DELETE' }))
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      const succeededIds = new Set(selectedUserIds.filter((_, i) => results[i].status === 'fulfilled'));
+      setSelectedUserIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+      setBulkDeleteUsersOpen(false);
+      flash(failed > 0 ? `Deleted ${succeededIds.size} user(s); ${failed} failed.` : `Deleted ${succeededIds.size} user(s).`);
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const bulkDeleteRoles = async () => {
+    setBusy(true);
+    try {
+      const results = await Promise.allSettled(
+        selectedRoleIds.map((id) => apiFetch(`/api/vendor/roles/${id}`, { method: 'DELETE' }))
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      const succeededIds = new Set(selectedRoleIds.filter((_, i) => results[i].status === 'fulfilled'));
+      setSelectedRoleIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+      setBulkDeleteRolesOpen(false);
+      flash(failed > 0 ? `Deleted ${succeededIds.size} role(s); ${failed} failed (roles still assigned to users cannot be deleted).` : `Deleted ${succeededIds.size} role(s).`);
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -140,7 +195,28 @@ export default function VendorUsersPage() {
                   <h2 className="font-display text-base font-bold text-slate-950">Staff Users</h2>
                   <span className="text-xs text-slate-500">({users.length})</span>
                 </div>
-                {canCreate && (
+                <div className="flex items-center gap-2">
+                  {canDelete && users.length > 1 && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 cursor-pointer mr-1">
+                      <input
+                        type="checkbox"
+                        checked={allUsersSelected}
+                        onChange={toggleSelectAllUsers}
+                        className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                      />
+                      All
+                    </label>
+                  )}
+                  {canDelete && selectedUserIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteUsersOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedUserIds.length})
+                    </button>
+                  )}
+                  {canCreate && (
                   <button
                     type="button"
                     onClick={() => setUserModal({ mode: 'create' })}
@@ -149,7 +225,8 @@ export default function VendorUsersPage() {
                   >
                     <UserPlus className="w-3.5 h-3.5" /> Add User
                   </button>
-                )}
+                  )}
+                </div>
               </div>
               {users.length === 0 ? (
                 <p className="p-8 text-center text-sm text-slate-500">
@@ -160,8 +237,23 @@ export default function VendorUsersPage() {
                   {users.map((u) => {
                     const isSelf = currentUserId === u.id;
                     return (
-                      <li key={u.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
+                      <li
+                        key={u.id}
+                        className={`px-5 py-3.5 flex items-center justify-between gap-3 ${
+                          selectedUserIds.includes(u.id) ? 'bg-red-50/50' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {canDelete && !isSelf && (
+                            <input
+                              type="checkbox"
+                              checked={selectedUserIds.includes(u.id)}
+                              onChange={() => toggleSelectUser(u.id)}
+                              className="w-4 h-4 accent-slate-900 cursor-pointer shrink-0"
+                              aria-label={`Select user ${u.name}`}
+                            />
+                          )}
+                          <div className="min-w-0">
                           <p className="text-sm font-semibold text-slate-900 truncate">
                             {u.name}
                             {isSelf && <span className="ml-2 text-[11px] font-medium text-slate-500">(you)</span>}
@@ -170,6 +262,7 @@ export default function VendorUsersPage() {
                             @{u.username}
                             {u.email ? ` · ${u.email}` : ''} · {u.roleName || roleNameById.get(u.roleId) || 'Staff'}
                           </p>
+                          </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span
@@ -219,7 +312,28 @@ export default function VendorUsersPage() {
                   <h2 className="font-display text-base font-bold text-slate-950">Roles</h2>
                   <span className="text-xs text-slate-500">({roles.length})</span>
                 </div>
-                {canCreate && (
+                <div className="flex items-center gap-2">
+                  {canDelete && roles.length > 0 && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 cursor-pointer mr-1">
+                      <input
+                        type="checkbox"
+                        checked={allRolesSelected}
+                        onChange={toggleSelectAllRoles}
+                        className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                      />
+                      All
+                    </label>
+                  )}
+                  {canDelete && selectedRoleIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteRolesOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedRoleIds.length})
+                    </button>
+                  )}
+                  {canCreate && (
                   <button
                     type="button"
                     onClick={() => setRoleModal(emptyRoleDraft())}
@@ -228,19 +342,36 @@ export default function VendorUsersPage() {
                   >
                     <Plus className="w-3.5 h-3.5" /> New Role
                   </button>
-                )}
+                  )}
+                </div>
               </div>
               <ul className="divide-y divide-slate-100">
                 {roles.map((r) => {
                   const permCount = Object.values(r.permissions).reduce((s, a) => s + (a?.length || 0), 0);
                   const assignedCount = users.filter((u) => u.roleId === r.id).length;
                   return (
-                    <li key={r.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
+                    <li
+                      key={r.id}
+                      className={`px-5 py-3.5 flex items-center justify-between gap-3 ${
+                        selectedRoleIds.includes(r.id) ? 'bg-red-50/50' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {canDelete && (
+                          <input
+                            type="checkbox"
+                            checked={selectedRoleIds.includes(r.id)}
+                            onChange={() => toggleSelectRole(r.id)}
+                            className="w-4 h-4 accent-slate-900 cursor-pointer shrink-0"
+                            aria-label={`Select role ${r.name}`}
+                          />
+                        )}
+                        <div className="min-w-0">
                         <p className="text-sm font-semibold text-slate-900 truncate">{r.name}</p>
                         <p className="text-xs text-slate-500">
                           {permCount} permissions · {assignedCount} user{assignedCount === 1 ? '' : 's'}
                         </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {canEdit && (
@@ -354,6 +485,28 @@ export default function VendorUsersPage() {
             setBusy(false);
           }
         }}
+      />
+
+      <ConfirmDeleteModal
+        open={bulkDeleteUsersOpen}
+        title="Delete Selected Users"
+        itemName={`${selectedUserIds.length} user(s)`}
+        description="This permanently removes the selected staff accounts. They will no longer be able to log in. This cannot be undone."
+        confirmLabel="Delete Users"
+        deleting={busy}
+        onCancel={() => setBulkDeleteUsersOpen(false)}
+        onConfirm={bulkDeleteUsers}
+      />
+
+      <ConfirmDeleteModal
+        open={bulkDeleteRolesOpen}
+        title="Delete Selected Roles"
+        itemName={`${selectedRoleIds.length} role(s)`}
+        description="The selected roles will be permanently removed. Roles still assigned to users cannot be deleted. This cannot be undone."
+        confirmLabel="Delete Roles"
+        deleting={busy}
+        onCancel={() => setBulkDeleteRolesOpen(false)}
+        onConfirm={bulkDeleteRoles}
       />
     </VendorLayout>
   );

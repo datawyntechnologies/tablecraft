@@ -502,6 +502,7 @@ export const PERMISSION_CATALOG: PermissionModuleMeta[] = [
       { key: 'create', label: 'Create' },
       { key: 'edit', label: 'Edit' },
       { key: 'update_status', label: 'Update Status' },
+      { key: 'delete', label: 'Delete' },
     ],
   },
   {
@@ -541,6 +542,7 @@ export const PERMISSION_CATALOG: PermissionModuleMeta[] = [
       { key: 'view', label: 'View' },
       { key: 'create', label: 'Create' },
       { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
     ],
   },
   {
@@ -561,6 +563,7 @@ export const PERMISSION_CATALOG: PermissionModuleMeta[] = [
       { key: 'approve', label: 'Approve' },
       { key: 'hide', label: 'Hide' },
       { key: 'reply', label: 'Reply' },
+      { key: 'delete', label: 'Delete' },
     ],
   },
   {

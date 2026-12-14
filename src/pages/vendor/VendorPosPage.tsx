@@ -62,7 +62,7 @@ export default function VendorPosPage() {
   const cur = vendor.settings.currencySymbol;
   const canPosCreate = can('pos', 'create');
   const canPosEdit = can('pos', 'edit');
-  const canDeleteBills = canPosEdit;
+  const canDeleteBills = can('pos', 'delete');
 
   const filteredBills = bills.filter((b) => {
     if (billPayFilter !== 'all' && b.paymentMode !== billPayFilter) return false;

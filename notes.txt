@@ -4,7 +4,98 @@
 | **Growth** (most popular) | ₹2,499–₹4,999 | + CRM, WhatsApp/email alerts, campaigns, reports, multiple staff roles |
 | **Pro/Enterprise** | ₹6,000–₹9,999 | + multi-outlet, priority support, custom domain, API access |
 
+# Production-Safe MongoDB Database Migration – Table Craft
 
-1. Add and page in sidebar for check the customer reviews and feedback which was added by the cutomer form the website. and in that page add an action buttons (show on website, don't show on website). so when the vendor click on the button that show on website that reviews want to displayed in the website reviews page (in that particular vendor testimonials page). so this is my ideas and suggest me if is there any better ideas
-2. Add roles and permissions feature in vendor dashboard also. vendor can able to create user and assign roles and permisson to that user. and also can able to add username password to login. so using this credentials users can able to login
-3. And in the admin dashboard add the newly add pages which was added in the vendor dashboard that want to be added in the roles and permissions page.
+I have an existing Table Craft restaurant SaaS/POS application running in production using MongoDB Atlas.
+
+I want to migrate my existing database from its current structure into a scalable, normalized, multi-tenant MongoDB collection architecture.
+
+**CRITICAL: Do not delete, overwrite, reset, or lose any existing production data.**
+
+### Phase 1 – Audit Existing Architecture
+- Inspect all existing MongoDB schemas, collections, models, controllers, services, and API endpoints.
+- Identify every existing data relationship.
+- Identify embedded arrays and nested documents.
+- Identify all references between vendors, users, tables, menu items, orders, bills, customers, payments, and other records.
+- Document the current database structure and application dependencies.
+- Do not modify production data or existing application behavior.
+
+### Phase 2 – Design New Database Structure
+
+Prepare a normalized collection architecture covering:
+
+- platformSettings
+- vendors
+- users
+- roles
+- tables
+- menuCategories
+- menuItems
+- orders
+- bills
+- payments
+- customers
+- reviews
+- offers
+- campaigns
+- notificationTemplates
+- notificationLogs
+- auditLogs
+- subscriptions
+
+Every tenant-specific record must have a properly indexed vendorId.
+
+Preserve historical order item snapshots, billing information, customer relationships, and vendor ownership.
+
+### Phase 3 – Migration Script
+Create a separate, reusable migration script that:
+
+- Reads existing production data without modifying the original records.
+- Migrates records into the new collections.
+- Preserves existing MongoDB ObjectIds wherever practical.
+- Maps relationships correctly.
+- Prevents duplicate records when the migration is rerun.
+- Converts dates and monetary fields safely.
+- Maintains historical order and bill information.
+- Reports successful, skipped, and failed records.
+- Supports dry-run mode.
+- Supports migration checkpoints and safe retry.
+
+### Phase 4 – Validation
+Before switching the application, verify:
+
+- Existing vendor count.
+- User and role counts.
+- Menu category and product counts.
+- Table counts.
+- Order and bill counts.
+- Payment records and totals.
+- Customer records.
+- Relationships and vendor ownership.
+- No duplicate or missing records.
+- No unexpected changes to historical totals.
+
+Generate a detailed migration report.
+
+### Phase 5 – Production Cutover
+Prepare a controlled cutover plan:
+
+- Take a fresh backup.
+- Synchronize records created or modified during migration.
+- Prevent missed writes during final synchronization.
+- Switch application models and APIs to the new structure.
+- Test all customer, vendor, POS, billing, and Super Admin workflows.
+- Monitor errors and database performance.
+- Keep the old structure available for rollback until the new system is verified.
+
+### Strict Rules
+1. Never delete existing collections during migration.
+2. Never drop the original production database.
+3. Never reset existing IDs or business records.
+4. Never modify production data during the initial audit.
+5. Do not break existing APIs or application functionality.
+6. Do not switch production traffic until validation succeeds.
+7. Never hardcode production credentials.
+8. Clearly separate development, staging, and production database configurations.
+
+**First deliver the database audit, proposed schema, migration mapping, and migration plan. Do not execute the migration or change production code until I approve the plan.**

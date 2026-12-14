@@ -26,6 +26,8 @@ export default function VendorCrmPage() {
 
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -104,6 +106,39 @@ export default function VendorCrmPage() {
     }
   };
 
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((c) => selectedIds.includes(c.id));
+
+  const toggleSelectCustomer = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllCustomers = () => {
+    setSelectedIds(allFilteredSelected ? [] : filtered.map((c) => c.id));
+  };
+
+  const handleBulkDeleteCustomers = async () => {
+    if (!bulkDeleteIds) return;
+    setDeleting(true);
+    setStatusNote('');
+    try {
+      const results = await Promise.allSettled(
+        bulkDeleteIds.map((id) => apiFetch(`/api/vendor/customers/${id}`, { method: 'DELETE' }))
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      const succeededIds = bulkDeleteIds.filter((_, i) => results[i].status === 'fulfilled');
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
+      setBulkDeleteIds(null);
+      setStatusNote(
+        failed > 0
+          ? `Deleted ${succeededIds.length} guest(s); ${failed} failed.`
+          : `Deleted ${succeededIds.length} guest profile(s).`
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <VendorLayout moduleKey="crm" title="CRM & Customers">
       <div className="space-y-6">
@@ -143,6 +178,16 @@ export default function VendorCrmPage() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {canDeleteCustomer && selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBulkDeleteIds(selectedIds)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Selected ({selectedIds.length})
+              </button>
+            )}
             {statusNote && (
               <p className="text-xs font-medium px-3 py-2 rounded-lg bg-slate-900 text-white">
                 {statusNote}
@@ -166,6 +211,17 @@ export default function VendorCrmPage() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    {canDeleteCustomer && (
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllCustomers}
+                          className="w-4 h-4 accent-slate-900 cursor-pointer"
+                          aria-label="Select all guests"
+                        />
+                      </th>
+                    )}
                     <th className="py-3 px-4">Guest</th>
                     <th className="py-3 px-4">Contact</th>
                     <th className="py-3 px-4">Segment</th>
@@ -179,7 +235,21 @@ export default function VendorCrmPage() {
                   {pagedCustomers.map((c) => {
                     const fav = Object.entries(c.favoriteDishes).sort((a, b) => b[1] - a[1])[0]?.[0];
                     return (
-                      <tr key={c.id} className="hover:bg-slate-50/70">
+                      <tr
+                        key={c.id}
+                        className={`hover:bg-slate-50/70 ${selectedIds.includes(c.id) ? 'bg-red-50/40' : ''}`}
+                      >
+                        {canDeleteCustomer && (
+                          <td className="py-3.5 pl-4 pr-2">
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.includes(c.id)}
+                              onChange={() => toggleSelectCustomer(c.id)}
+                              className="w-4 h-4 accent-slate-900 cursor-pointer"
+                              aria-label={`Select guest ${c.name}`}
+                            />
+                          </td>
+                        )}
                         <td className="py-3.5 px-4">
                           <p className="font-semibold text-slate-950">{c.name}</p>
                           <p className="text-xs text-slate-500">
@@ -254,7 +324,7 @@ export default function VendorCrmPage() {
                   })}
                   {pagedCustomers.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-500">
+                      <td colSpan={canDeleteCustomer ? 8 : 7} className="py-10 text-center text-slate-500">
                         No guest profiles found.
                       </td>
                     </tr>
@@ -308,8 +378,21 @@ export default function VendorCrmPage() {
                   return (
                     <article
                       key={c.id}
-                      className="p-5 rounded-xl border border-slate-200 bg-white flex flex-col justify-between gap-4"
+                      className={`relative p-5 rounded-xl border border-slate-200 bg-white flex flex-col justify-between gap-4 ${
+                        selectedIds.includes(c.id) ? 'ring-2 ring-red-300 border-red-200' : ''
+                      }`}
                     >
+                      {canDeleteCustomer && (
+                        <label className="absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/90 border border-slate-200 text-[11px] font-medium text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(c.id)}
+                            onChange={() => toggleSelectCustomer(c.id)}
+                            className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                          />
+                          Select
+                        </label>
+                      )}
                       <div className="space-y-3">
                         <div className="flex items-start justify-between gap-2">
                           <div>
@@ -464,6 +547,17 @@ export default function VendorCrmPage() {
         deleting={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleDeleteCustomer}
+      />
+
+      <ConfirmDeleteModal
+        open={Boolean(bulkDeleteIds)}
+        title="Delete Selected Guests"
+        itemName={`${bulkDeleteIds?.length ?? 0} guest profile(s)`}
+        description="This permanently removes the selected guest profiles and their visit/spend history from your CRM. This action cannot be undone."
+        confirmLabel="Delete Guests"
+        deleting={deleting}
+        onCancel={() => setBulkDeleteIds(null)}
+        onConfirm={handleBulkDeleteCustomers}
       />
     </VendorLayout>
   );

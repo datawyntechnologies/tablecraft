@@ -61,6 +61,9 @@ export default function VendorMenuPage() {
   // Delete Dish Confirmation Modal
   const [deleteDishTarget, setDeleteDishTarget] = useState<MenuItem | null>(null);
   const [deletingDish, setDeletingDish] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
+  const [bulkError, setBulkError] = useState('');
 
   // Add / Edit Dish Drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -310,6 +313,39 @@ export default function VendorMenuPage() {
     safePage * MENU_PAGE_SIZE
   );
 
+  const allFilteredSelected = filtered.length > 0 && filtered.every((m) => selectedIds.includes(m.id));
+
+  const toggleSelectDish = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllDishes = () => {
+    setSelectedIds(allFilteredSelected ? [] : filtered.map((m) => m.id));
+  };
+
+  const handleBulkDeleteDishes = async () => {
+    if (!bulkDeleteIds) return;
+    setDeletingDish(true);
+    setBulkError('');
+    try {
+      const results = await Promise.allSettled(
+        bulkDeleteIds.map((id) => apiFetch(`/api/vendor/menu/${id}`, { method: 'DELETE' }))
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      const succeededIds = bulkDeleteIds.filter((_, i) => results[i].status === 'fulfilled');
+      if (viewDish && succeededIds.includes(viewDish.id)) {
+        setViewDish(null);
+      }
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
+      setBulkDeleteIds(null);
+      if (failed > 0) {
+        setBulkError(`${failed} dish(es) could not be deleted.`);
+      }
+    } finally {
+      setDeletingDish(false);
+    }
+  };
+
   return (
     <VendorLayout moduleKey="menu" title="Menu Management">
       <div className="space-y-6">
@@ -458,6 +494,16 @@ export default function VendorMenuPage() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {canDeleteDish && selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBulkDeleteIds(selectedIds)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Selected ({selectedIds.length})
+              </button>
+            )}
             <ViewToggle mode={viewMode} onChange={setViewMode} />
             {canCreateDish && (
             <button
@@ -474,6 +520,12 @@ export default function VendorMenuPage() {
         </div>
 
         {/* Dishes View: Grid Cards vs Structured Table */}
+        {bulkError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
+            {bulkError}
+          </div>
+        )}
+
         {filtered.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
             No dishes match your search or selected category.
@@ -484,10 +536,21 @@ export default function VendorMenuPage() {
             {pagedItems.map((item) => (
               <div
                 key={item.id}
-                className={`bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between ${
+                className={`relative bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between ${
                   !item.available ? 'opacity-70' : ''
-                }`}
+                } ${canDeleteDish && selectedIds.includes(item.id) ? 'ring-2 ring-red-300 border-red-200' : ''}`}
               >
+                {canDeleteDish && (
+                  <label className="absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/90 border border-slate-200 text-[11px] font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(item.id)}
+                      onChange={() => toggleSelectDish(item.id)}
+                      className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                    />
+                    Select
+                  </label>
+                )}
                 <div>
                   <div className="h-40 bg-slate-100 relative overflow-hidden">
                     <DishVisual
@@ -608,6 +671,17 @@ export default function VendorMenuPage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    {canDeleteDish && (
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllDishes}
+                          className="w-4 h-4 accent-slate-900 cursor-pointer"
+                          aria-label="Select all dishes"
+                        />
+                      </th>
+                    )}
                     <th className="py-3 px-4">Dish</th>
                     <th className="py-3 px-4">Category</th>
                     <th className="py-3 px-4">Dietary</th>
@@ -621,8 +695,21 @@ export default function VendorMenuPage() {
                   {pagedItems.map((item) => (
                     <tr
                       key={item.id}
-                      className={`hover:bg-slate-50/80 transition-colors ${!item.available ? 'opacity-70' : ''}`}
+                      className={`hover:bg-slate-50/80 transition-colors ${!item.available ? 'opacity-70' : ''} ${
+                        selectedIds.includes(item.id) ? 'bg-red-50/40' : ''
+                      }`}
                     >
+                      {canDeleteDish && (
+                        <td className="py-3 pl-4 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(item.id)}
+                            onChange={() => toggleSelectDish(item.id)}
+                            className="w-4 h-4 accent-slate-900 cursor-pointer"
+                            aria-label={`Select dish ${item.name}`}
+                          />
+                        </td>
+                      )}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
                           <div className="w-12 h-10 rounded-lg overflow-hidden bg-slate-100 shrink-0">
@@ -1236,6 +1323,18 @@ export default function VendorMenuPage() {
         deleting={deletingCategory}
         onCancel={() => setDeleteCategoryTarget(null)}
         onConfirm={handleConfirmDeleteCategory}
+      />
+
+      {/* Bulk Delete Dishes Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(bulkDeleteIds)}
+        title="Delete Selected Dishes"
+        itemName={`${bulkDeleteIds?.length ?? 0} dish(es)`}
+        description="This permanently removes the selected dishes from your live digital menu and POS billing. This cannot be undone."
+        confirmLabel="Delete Dishes"
+        deleting={deletingDish}
+        onCancel={() => setBulkDeleteIds(null)}
+        onConfirm={handleBulkDeleteDishes}
       />
     </VendorLayout>
   );

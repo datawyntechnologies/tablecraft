@@ -1623,7 +1623,7 @@ function configureApp(app: express.Express): void {
     res.json({ order: updated });
   });
 
-  app.delete('/api/vendor/orders/:orderId', requireVendorPermission('orders', 'edit', 'live_orders'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/orders/:orderId', requireVendorPermission('orders', 'delete', 'live_orders'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const existing = await getOrderById(vendorId, req.params.orderId);
     if (!existing) {
@@ -1962,7 +1962,7 @@ function configureApp(app: express.Express): void {
   });
 
   // Void settled receipts: removes the bill and returns linked orders to unpaid
-  app.delete('/api/vendor/pos/bills', requireVendorPermission('pos', 'edit', 'pos_billing'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/pos/bills', requireVendorPermission('pos', 'delete', 'pos_billing'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const { billIds } = req.body as { billIds?: string[] };
     if (!Array.isArray(billIds) || billIds.length === 0) {
@@ -2232,7 +2232,7 @@ function configureApp(app: express.Express): void {
     res.json({ review: updated });
   });
 
-  app.delete('/api/vendor/reviews/:reviewId', requireVendorPermission('reviews', 'hide', 'reviews'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/reviews/:reviewId', requireVendorPermission('reviews', 'delete', 'reviews'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const review = await getReviewById(req.params.reviewId);
     if (!review || review.vendorId !== vendorId) {

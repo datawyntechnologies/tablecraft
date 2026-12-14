@@ -169,7 +169,7 @@ export function defaultVendorRoles(vendorId: string): VendorRole[] {
   const crud = ['view', 'create', 'edit', 'delete'];
   const viewEdit = ['view', 'edit'];
   const viewCreateEdit = ['view', 'create', 'edit'];
-  const ordersFull = ['view', 'create', 'edit', 'update_status'];
+  const ordersFull = ['view', 'create', 'edit', 'update_status', 'delete'];
   return [
     {
       id: `role-${vendorId}-manager`,
@@ -182,9 +182,9 @@ export function defaultVendorRoles(vendorId: string): VendorRole[] {
         menu: crud,
         categories: crud,
         tables_qr: crud,
-        pos: viewCreateEdit,
+        pos: ['view', 'create', 'edit', 'delete'],
         crm: crud,
-        reviews: ['view', 'approve', 'hide', 'reply'],
+        reviews: ['view', 'approve', 'hide', 'reply', 'delete'],
         offers: crud,
         analytics: ['view', 'export'],
         settings: viewEdit,
