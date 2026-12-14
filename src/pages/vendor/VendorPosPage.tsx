@@ -13,6 +13,7 @@ import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { DishVisual } from '../../components/BrandMark';
+import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
 import type { Bill, DiningTable, MenuItem, Order, OrderType, PaymentMode } from '../../shared/types';
 
 interface PosCartLine {
@@ -22,7 +23,7 @@ interface PosCartLine {
 
 export default function VendorPosPage() {
   const { apiFetch, can } = useAuth();
-  const { vendor, tables, orders, bills, menuItems } = useVendorWorkspace();
+  const { vendor, tables, orders, bills, menuItems, reload } = useVendorWorkspace();
 
   const [tab, setTab] = useState<'tables' | 'walkin' | 'pending' | 'bills'>('tables');
   const [selectedTable, setSelectedTable] = useState<DiningTable | null>(null);
@@ -50,10 +51,58 @@ export default function VendorPosPage() {
   const [activeReceipt, setActiveReceipt] = useState<Bill | null>(null);
   const [error, setError] = useState('');
 
+  // Settled receipts: search, filters, selection & delete
+  const [billSearch, setBillSearch] = useState('');
+  const [billPayFilter, setBillPayFilter] = useState<'all' | PaymentMode>('all');
+  const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
+  const [deletingBills, setDeletingBills] = useState(false);
+  const [billDeleteConfirm, setBillDeleteConfirm] = useState<{ ids: string[]; label: string } | null>(null);
+
   if (!vendor) return null;
   const cur = vendor.settings.currencySymbol;
   const canPosCreate = can('pos', 'create');
   const canPosEdit = can('pos', 'edit');
+  const canDeleteBills = canPosEdit;
+
+  const filteredBills = bills.filter((b) => {
+    if (billPayFilter !== 'all' && b.paymentMode !== billPayFilter) return false;
+    const q = billSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [b.billNumber, b.customerName, b.customerPhone, b.tableNumber, b.paymentTransactionId, b.paymentMode]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(q));
+  });
+
+  const allFilteredBillsSelected =
+    filteredBills.length > 0 && filteredBills.every((b) => selectedBillIds.includes(b.id));
+
+  const toggleBillSelection = (id: string) => {
+    setSelectedBillIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllBills = () => {
+    setSelectedBillIds(allFilteredBillsSelected ? [] : filteredBills.map((b) => b.id));
+  };
+
+  const handleDeleteBills = async () => {
+    if (!billDeleteConfirm) return;
+    setDeletingBills(true);
+    setError('');
+    try {
+      await apiFetch('/api/vendor/pos/bills', {
+        method: 'DELETE',
+        body: JSON.stringify({ billIds: billDeleteConfirm.ids }),
+      });
+      const removed = new Set(billDeleteConfirm.ids);
+      setSelectedBillIds((prev) => prev.filter((id) => !removed.has(id)));
+      setBillDeleteConfirm(null);
+      await reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeletingBills(false);
+    }
+  };
 
   const getUnpaidOrdersForTable = (tableId: string) =>
     orders.filter(
@@ -823,19 +872,82 @@ export default function VendorPosPage() {
         {/* TAB 4: SETTLED RECEIPTS */}
         {tab === 'bills' && (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {/* Search & filter toolbar */}
+            <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={billSearch}
+                  onChange={(e) => setBillSearch(e.target.value)}
+                  placeholder="Search invoice, guest, table, transaction ID..."
+                  className="w-full pl-9 pr-4 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+                />
+              </div>
+              <select
+                value={billPayFilter}
+                onChange={(e) => setBillPayFilter(e.target.value as 'all' | PaymentMode)}
+                className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm shrink-0"
+              >
+                <option value="all">All Payment Modes</option>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="card">Card</option>
+                <option value="split">Split</option>
+              </select>
+              {canDeleteBills && selectedBillIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBillDeleteConfirm({
+                      ids: selectedBillIds,
+                      label: `${selectedBillIds.length} selected bill${selectedBillIds.length === 1 ? '' : 's'}`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Selected ({selectedBillIds.length})
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
+                  {canDeleteBills && (
+                    <th className="py-3 pl-4 pr-2 w-10">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredBillsSelected}
+                        onChange={toggleSelectAllBills}
+                        className="w-4 h-4 accent-slate-900 cursor-pointer"
+                        aria-label="Select all bills"
+                      />
+                    </th>
+                  )}
                   <th className="py-3 px-4">Invoice</th>
                   <th className="py-3 px-4">Guest &amp; Table</th>
                   <th className="py-3 px-4">Payment Mode</th>
                   <th className="py-3 px-4 text-right">Total</th>
-                  <th className="py-3 px-4 text-right">Receipt</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {bills.map((b) => (
-                  <tr key={b.id}>
+                {filteredBills.map((b) => (
+                  <tr key={b.id} className={selectedBillIds.includes(b.id) ? 'bg-red-50/40' : undefined}>
+                    {canDeleteBills && (
+                      <td className="py-3 pl-4 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedBillIds.includes(b.id)}
+                          onChange={() => toggleBillSelection(b.id)}
+                          className="w-4 h-4 accent-slate-900 cursor-pointer"
+                          aria-label={`Select bill ${b.billNumber}`}
+                        />
+                      </td>
+                    )}
                     <td className="py-3 px-4 font-mono text-xs font-semibold">{b.billNumber}</td>
                     <td className="py-3 px-4">
                       <p className="font-medium text-slate-900">{b.customerName}</p>
@@ -857,26 +969,42 @@ export default function VendorPosPage() {
                       {b.total.toFixed(2)}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setActiveReceipt(b)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50 cursor-pointer"
-                      >
-                        <Receipt className="w-3.5 h-3.5" />
-                        View / Print
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setActiveReceipt(b)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          View / Print
+                        </button>
+                        {canDeleteBills && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBillDeleteConfirm({ ids: [b.id], label: `bill ${b.billNumber}` })
+                            }
+                            className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                            aria-label={`Delete bill ${b.billNumber}`}
+                            title="Delete bill"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
-                {bills.length === 0 && (
+                {filteredBills.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-10 text-center text-slate-500">
-                      No bills settled yet.
+                    <td colSpan={canDeleteBills ? 6 : 5} className="py-10 text-center text-slate-500">
+                      {bills.length === 0 ? 'No bills settled yet.' : 'No bills match your search or filters.'}
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         )}
       </div>
@@ -1002,6 +1130,18 @@ export default function VendorPosPage() {
           </div>
         </div>
       )}
+
+      {/* Delete Bill(s) Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(billDeleteConfirm)}
+        title="Delete Settled Receipt"
+        itemName={billDeleteConfirm?.label}
+        description="This will permanently remove the receipt(s) and return the linked orders to unpaid so they can be settled again. This action cannot be undone."
+        confirmLabel="Delete Receipt"
+        deleting={deletingBills}
+        onCancel={() => setBillDeleteConfirm(null)}
+        onConfirm={handleDeleteBills}
+      />
     </VendorLayout>
   );
 }

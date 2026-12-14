@@ -45,6 +45,7 @@ import {
   addVendor,
   addVendorRole,
   addVendorUser,
+  deleteBill,
   deleteCustomer,
   deleteMenuItem,
   deleteOrder,
@@ -1958,6 +1959,82 @@ function configureApp(app: express.Express): void {
 
     broadcastEvent({ type: 'bill:created', vendorId, payload: bill }, [`vendor:${vendorId}`]);
     res.status(201).json({ bill });
+  });
+
+  // Void settled receipts: removes the bill and returns linked orders to unpaid
+  app.delete('/api/vendor/pos/bills', requireVendorPermission('pos', 'edit', 'pos_billing'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const { billIds } = req.body as { billIds?: string[] };
+    if (!Array.isArray(billIds) || billIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one bill to delete.' });
+      return;
+    }
+
+    const existing = await listBills(vendorId, 1000);
+    const targets = existing.filter((b) => billIds.includes(b.id));
+    if (targets.length === 0) {
+      res.status(404).json({ error: 'No matching bills found.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const affectedTableIds = new Set<string>();
+    const revertedOrders: Order[] = [];
+    const deletedBillIds: string[] = [];
+
+    for (const bill of targets) {
+      const removed = await deleteBill(vendorId, bill.id);
+      if (!removed) continue;
+      deletedBillIds.push(bill.id);
+
+      for (const orderId of bill.orderIds) {
+        const order = await getOrderById(vendorId, orderId);
+        if (!order || order.billId !== bill.id) continue;
+        const updated = await updateOrder(vendorId, order.id, (o) => ({
+          ...o,
+          status: o.status === 'completed' ? 'ready' : o.status,
+          paymentStatus: 'unpaid',
+          paymentMode: undefined,
+          paymentGateway: undefined,
+          paymentTransactionId: undefined,
+          paymentLast4: undefined,
+          splitDetails: undefined,
+          billId: undefined,
+          updatedAt: now,
+        }));
+        if (updated) {
+          revertedOrders.push(updated);
+          broadcastEvent(
+            { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
+            [`vendor:${vendorId}`, `order:${updated.id}`]
+          );
+          if (updated.tableId) affectedTableIds.add(updated.tableId);
+        }
+      }
+      if (bill.tableId) affectedTableIds.add(bill.tableId);
+    }
+
+    // Recompute occupancy for tables whose orders were reverted to unpaid
+    const allOrders = await listOrders(vendorId);
+    for (const tableId of affectedTableIds) {
+      const remaining = allOrders.filter(
+        (o) => o.tableId === tableId && o.paymentStatus !== 'paid' && o.status !== 'cancelled'
+      );
+      const updatedTable = await updateTable(vendorId, tableId, (t) => ({
+        ...t,
+        status: remaining.length > 0 ? 'occupied' : 'vacant',
+        activeOrderIds: remaining.map((o) => o.id),
+      }));
+      if (updatedTable) {
+        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      }
+    }
+
+    broadcastEvent(
+      { type: 'bill:deleted', vendorId, payload: { billIds: deletedBillIds } },
+      [`vendor:${vendorId}`]
+    );
+    res.json({ deleted: deletedBillIds.length, revertedOrders: revertedOrders.length });
   });
 
   // --- CRM & Campaigns ---

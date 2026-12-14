@@ -861,6 +861,18 @@ export async function addBill(bill: Bill): Promise<Bill> {
   return bill;
 }
 
+export async function deleteBill(vendorId: string, billId: string): Promise<Bill | null> {
+  const db = getState();
+  const idx = db.bills.findIndex((b) => b.vendorId === vendorId && b.id === billId);
+  if (idx === -1) return null;
+  const [removed] = db.bills.splice(idx, 1);
+  const list = billsByVendor.get(vendorId) || [];
+  const vi = list.findIndex((b) => b.id === billId);
+  if (vi !== -1) list.splice(vi, 1);
+  schedulePersist();
+  return removed;
+}
+
 // =========================================================================
 // CRM CUSTOMERS (O(1) INDEXED LOOKUP FOR 1,000+ CONCURRENT CHECKOUTS)
 // =========================================================================

@@ -362,6 +362,14 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
         scheduleFlush();
         break;
       }
+      case 'bill:deleted': {
+        const p = evt.payload as { billIds?: string[] };
+        if (p.billIds && p.billIds.length > 0) {
+          const ids = new Set(p.billIds);
+          setBills((prev) => prev.filter((b) => !ids.has(b.id)));
+        }
+        break;
+      }
       case 'crm:updated': {
         const cust = evt.payload as Customer;
         pendingCustomersRef.current.set(cust.id, cust);

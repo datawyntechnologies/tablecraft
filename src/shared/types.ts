@@ -693,6 +693,7 @@ export interface WsEvent {
     | 'vendor:deleted'
     | 'menu:updated'
     | 'bill:created'
+    | 'bill:deleted'
     | 'crm:updated'
     | 'crm:deleted'
     | 'notification:logged'
