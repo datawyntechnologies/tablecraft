@@ -12,8 +12,12 @@ import type {
   NotificationTemplate,
   Order,
   PlatformSettings,
+  Review,
   SuperAdminAccount,
   Vendor,
+  VendorPermissions,
+  VendorRole,
+  VendorUser,
 } from '../src/shared/types.js';
 import {
   createInitialSeedState,
@@ -22,6 +26,7 @@ import {
   defaultPlatformSettings,
   defaultVendorOfferPopup,
   defaultVendorOffers,
+  defaultVendorRoles,
   defaultVendorSeo,
   type DatabaseState,
 } from './seed.js';
@@ -64,6 +69,13 @@ const logsByVendor = new Map<string, NotificationLog[]>();
 const campaignsByVendor = new Map<string, Campaign[]>();
 const customersByVendor = new Map<string, Customer[]>();
 const customerByLookupKey = new Map<string, Customer>();
+const reviewsByVendor = new Map<string, Review[]>();
+const reviewById = new Map<string, Review>();
+const rolesByVendor = new Map<string, VendorRole[]>();
+const roleById = new Map<string, VendorRole>();
+const usersByVendor = new Map<string, VendorUser[]>();
+const vendorUserById = new Map<string, VendorUser>();
+const vendorUserCredential = new Map<string, VendorUser>();
 
 const publicStorefrontCache = new Map<string, string>();
 let publicVendorsListJsonCache: string | null = null;
@@ -104,6 +116,13 @@ function rebuildIndexes(db: DatabaseState): void {
   campaignsByVendor.clear();
   customersByVendor.clear();
   customerByLookupKey.clear();
+  reviewsByVendor.clear();
+  reviewById.clear();
+  rolesByVendor.clear();
+  roleById.clear();
+  usersByVendor.clear();
+  vendorUserById.clear();
+  vendorUserCredential.clear();
   publicStorefrontCache.clear();
   publicVendorsListJsonCache = null;
   publicPlatformJsonCache = null;
@@ -177,6 +196,30 @@ function rebuildIndexes(db: DatabaseState): void {
     list.push(c);
     customersByVendor.set(c.vendorId, list);
     indexCustomer(c);
+  }
+
+  const sortedReviews = [...(db.reviews || [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  for (const r of sortedReviews) {
+    reviewById.set(r.id, r);
+    const list = reviewsByVendor.get(r.vendorId) || [];
+    list.push(r);
+    reviewsByVendor.set(r.vendorId, list);
+  }
+
+  for (const role of db.vendorRoles || []) {
+    roleById.set(role.id, role);
+    const list = rolesByVendor.get(role.vendorId) || [];
+    list.push(role);
+    rolesByVendor.set(role.vendorId, list);
+  }
+
+  for (const u of db.vendorUsers || []) {
+    vendorUserById.set(u.id, u);
+    if (u.username) vendorUserCredential.set(`u:${u.username.trim().toLowerCase()}`, u);
+    if (u.email) vendorUserCredential.set(`e:${u.email.trim().toLowerCase()}`, u);
+    const list = usersByVendor.get(u.vendorId) || [];
+    list.push(u);
+    usersByVendor.set(u.vendorId, list);
   }
 }
 
@@ -303,8 +346,16 @@ function normalizeDatabaseState(db: DatabaseState): void {
   }
 
   for (const v of db.vendors) {
-    if (v.entitlements?.sidebarModules && v.entitlements.sidebarModules.offers === undefined) {
-      v.entitlements.sidebarModules.offers = true;
+    if (v.entitlements?.sidebarModules) {
+      if (v.entitlements.sidebarModules.offers === undefined) {
+        v.entitlements.sidebarModules.offers = true;
+      }
+      if (v.entitlements.sidebarModules.reviews === undefined) {
+        v.entitlements.sidebarModules.reviews = true;
+      }
+      if (v.entitlements.sidebarModules.users === undefined) {
+        v.entitlements.sidebarModules.users = true;
+      }
     }
     if (!v.settings.orderTypes) {
       v.settings.orderTypes = defaultOrderTypes();
@@ -347,6 +398,10 @@ function normalizeDatabaseState(db: DatabaseState): void {
       o.orderType = o.tableId || o.tableNumber ? 'dine_in' : 'takeaway';
     }
   }
+
+  db.reviews ??= [];
+  db.vendorRoles ??= [];
+  db.vendorUsers ??= [];
 }
 
 export async function initStore(): Promise<void> {
@@ -576,6 +631,9 @@ export async function deleteVendor(vendorId: string): Promise<Vendor | null> {
   db.notificationTemplates = db.notificationTemplates.filter((t) => t.vendorId !== vendorId);
   db.notificationLogs = db.notificationLogs.filter((l) => l.vendorId !== vendorId);
   db.campaigns = db.campaigns.filter((c) => c.vendorId !== vendorId);
+  db.reviews = db.reviews.filter((r) => r.vendorId !== vendorId);
+  db.vendorRoles = db.vendorRoles.filter((r) => r.vendorId !== vendorId);
+  db.vendorUsers = db.vendorUsers.filter((u) => u.vendorId !== vendorId);
 
   rebuildIndexes(db);
   invalidatePublicCache();
@@ -1040,4 +1098,235 @@ export async function getPlatformAnalytics(): Promise<ReturnType<typeof computeP
   const payload = computePlatformAnalytics();
   analyticsCache = { computedAt: now, payload };
   return payload;
+}
+
+// =========================================================================
+// CUSTOMER REVIEWS & FEEDBACK
+// =========================================================================
+export function sanitizeReview(review: Review): Review {
+  return review;
+}
+
+export async function listReviews(vendorId: string): Promise<Review[]> {
+  return reviewsByVendor.get(vendorId) || [];
+}
+
+export async function getReviewById(reviewId: string): Promise<Review | undefined> {
+  return reviewById.get(reviewId);
+}
+
+export async function findReviewByOrderId(vendorId: string, orderId: string): Promise<Review | undefined> {
+  return (reviewsByVendor.get(vendorId) || []).find((r) => r.orderId === orderId);
+}
+
+export async function addReview(review: Review): Promise<Review> {
+  getState().reviews.unshift(review);
+  reviewById.set(review.id, review);
+  const list = reviewsByVendor.get(review.vendorId) || [];
+  list.unshift(review);
+  reviewsByVendor.set(review.vendorId, list);
+  schedulePersist();
+  return review;
+}
+
+export async function updateReview(
+  reviewId: string,
+  updater: (r: Review) => Review
+): Promise<Review | null> {
+  const db = getState();
+  const idx = db.reviews.findIndex((r) => r.id === reviewId);
+  if (idx === -1) return null;
+  const next = updater(db.reviews[idx]);
+  db.reviews[idx] = next;
+  reviewById.set(reviewId, next);
+  const list = reviewsByVendor.get(next.vendorId);
+  if (list) {
+    const lIdx = list.findIndex((r) => r.id === reviewId);
+    if (lIdx !== -1) list[lIdx] = next;
+  }
+  schedulePersist();
+  return next;
+}
+
+export async function deleteReview(reviewId: string): Promise<boolean> {
+  const db = getState();
+  const existing = reviewById.get(reviewId);
+  if (!existing) return false;
+  db.reviews = db.reviews.filter((r) => r.id !== reviewId);
+  reviewById.delete(reviewId);
+  const list = reviewsByVendor.get(existing.vendorId);
+  if (list) {
+    reviewsByVendor.set(
+      existing.vendorId,
+      list.filter((r) => r.id !== reviewId)
+    );
+  }
+  schedulePersist();
+  return true;
+}
+
+// =========================================================================
+// VENDOR ROLES & STAFF USERS (RBAC)
+// =========================================================================
+export function sanitizeVendorUser(user: VendorUser): Omit<VendorUser, 'passwordHash'> {
+  const { passwordHash: _ph, ...safe } = user;
+  return safe;
+}
+
+export async function listVendorRoles(vendorId: string): Promise<VendorRole[]> {
+  let list = rolesByVendor.get(vendorId);
+  if (!list || list.length === 0) {
+    // Lazily seed starter roles the first time a vendor opens Users & Roles
+    const defaults = defaultVendorRoles(vendorId);
+    getState().vendorRoles.push(...defaults);
+    list = [];
+    for (const role of defaults) {
+      roleById.set(role.id, role);
+      list.push(role);
+    }
+    rolesByVendor.set(vendorId, list);
+    schedulePersist();
+  }
+  return list;
+}
+
+export async function getVendorRoleById(roleId: string): Promise<VendorRole | undefined> {
+  return roleById.get(roleId);
+}
+
+export async function addVendorRole(role: VendorRole): Promise<VendorRole> {
+  getState().vendorRoles.push(role);
+  roleById.set(role.id, role);
+  const list = rolesByVendor.get(role.vendorId) || [];
+  list.push(role);
+  rolesByVendor.set(role.vendorId, list);
+  schedulePersist();
+  return role;
+}
+
+export async function updateVendorRole(
+  roleId: string,
+  updater: (r: VendorRole) => VendorRole
+): Promise<VendorRole | null> {
+  const db = getState();
+  const idx = db.vendorRoles.findIndex((r) => r.id === roleId);
+  if (idx === -1) return null;
+  const next = updater(db.vendorRoles[idx]);
+  db.vendorRoles[idx] = next;
+  roleById.set(roleId, next);
+  const list = rolesByVendor.get(next.vendorId);
+  if (list) {
+    const lIdx = list.findIndex((r) => r.id === roleId);
+    if (lIdx !== -1) list[lIdx] = next;
+  }
+  schedulePersist();
+  return next;
+}
+
+export async function deleteVendorRole(roleId: string): Promise<boolean> {
+  const db = getState();
+  const existing = roleById.get(roleId);
+  if (!existing) return false;
+  db.vendorRoles = db.vendorRoles.filter((r) => r.id !== roleId);
+  roleById.delete(roleId);
+  const list = rolesByVendor.get(existing.vendorId);
+  if (list) {
+    rolesByVendor.set(
+      existing.vendorId,
+      list.filter((r) => r.id !== roleId)
+    );
+  }
+  schedulePersist();
+  return true;
+}
+
+export async function listVendorUsers(vendorId: string): Promise<VendorUser[]> {
+  return usersByVendor.get(vendorId) || [];
+}
+
+export async function getVendorUserById(userId: string): Promise<VendorUser | undefined> {
+  return vendorUserById.get(userId);
+}
+
+export async function findVendorUserByCredential(identifier: string): Promise<VendorUser | undefined> {
+  const key = identifier.trim().toLowerCase();
+  return vendorUserCredential.get(`u:${key}`) || vendorUserCredential.get(`e:${key}`);
+}
+
+export async function addVendorUser(user: VendorUser): Promise<VendorUser> {
+  const db = getState();
+  db.vendorUsers.push(user);
+  vendorUserById.set(user.id, user);
+  if (user.username) vendorUserCredential.set(`u:${user.username.trim().toLowerCase()}`, user);
+  if (user.email) vendorUserCredential.set(`e:${user.email.trim().toLowerCase()}`, user);
+  const list = usersByVendor.get(user.vendorId) || [];
+  list.push(user);
+  usersByVendor.set(user.vendorId, list);
+  schedulePersist();
+  return user;
+}
+
+export async function updateVendorUser(
+  userId: string,
+  updater: (u: VendorUser) => VendorUser
+): Promise<VendorUser | null> {
+  const db = getState();
+  const idx = db.vendorUsers.findIndex((u) => u.id === userId);
+  if (idx === -1) return null;
+  const prev = db.vendorUsers[idx];
+  const prevUserKey = prev.username?.trim().toLowerCase();
+  const prevEmailKey = prev.email?.trim().toLowerCase();
+  const next = updater(prev);
+  db.vendorUsers[idx] = next;
+  vendorUserById.set(userId, next);
+  if (prevUserKey && prevUserKey !== next.username?.trim().toLowerCase()) {
+    vendorUserCredential.delete(`u:${prevUserKey}`);
+  }
+  if (prevEmailKey && prevEmailKey !== next.email?.trim().toLowerCase()) {
+    vendorUserCredential.delete(`e:${prevEmailKey}`);
+  }
+  if (next.username) vendorUserCredential.set(`u:${next.username.trim().toLowerCase()}`, next);
+  if (next.email) vendorUserCredential.set(`e:${next.email.trim().toLowerCase()}`, next);
+  const list = usersByVendor.get(next.vendorId);
+  if (list) {
+    const lIdx = list.findIndex((u) => u.id === userId);
+    if (lIdx !== -1) list[lIdx] = next;
+  }
+  schedulePersist();
+  return next;
+}
+
+export async function deleteVendorUser(userId: string): Promise<boolean> {
+  const db = getState();
+  const existing = vendorUserById.get(userId);
+  if (!existing) return false;
+  db.vendorUsers = db.vendorUsers.filter((u) => u.id !== userId);
+  vendorUserById.delete(userId);
+  if (existing.username) vendorUserCredential.delete(`u:${existing.username.trim().toLowerCase()}`);
+  if (existing.email) vendorUserCredential.delete(`e:${existing.email.trim().toLowerCase()}`);
+  const list = usersByVendor.get(existing.vendorId);
+  if (list) {
+    usersByVendor.set(
+      existing.vendorId,
+      list.filter((u) => u.id !== userId)
+    );
+  }
+  schedulePersist();
+  return true;
+}
+
+// True when every permission in `requested` is also granted in `granted`.
+// Used to stop non-owner staff from escalating privileges beyond their own role.
+export function permissionsWithinScope(
+  requested: VendorPermissions,
+  granted: VendorPermissions
+): boolean {
+  for (const [mod, actions] of Object.entries(requested) as [keyof VendorPermissions, string[] | undefined][]) {
+    if (!actions || actions.length === 0) continue;
+    const allowed = granted[mod] || [];
+    for (const a of actions) {
+      if (!allowed.includes(a)) return false;
+    }
+  }
+  return true;
 }

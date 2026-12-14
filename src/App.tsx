@@ -22,7 +22,9 @@ import VendorQrTablesPage from './pages/vendor/VendorQrTablesPage';
 import VendorCrmPage from './pages/vendor/VendorCrmPage';
 import VendorCampaignsPage from './pages/vendor/VendorCampaignsPage';
 import VendorOffersPage from './pages/vendor/VendorOffersPage';
+import VendorReviewsPage from './pages/vendor/VendorReviewsPage';
 import VendorAnalyticsPage from './pages/vendor/VendorAnalyticsPage';
+import VendorUsersPage from './pages/vendor/VendorUsersPage';
 import VendorSettingsPage from './pages/vendor/VendorSettingsPage';
 
 function ScrollToTop() {
@@ -45,7 +47,9 @@ function VendorRoutes() {
         <Route path="crm" element={<VendorCrmPage />} />
         <Route path="campaigns" element={<VendorCampaignsPage />} />
         <Route path="offers" element={<VendorOffersPage />} />
+        <Route path="reviews" element={<VendorReviewsPage />} />
         <Route path="analytics" element={<VendorAnalyticsPage />} />
+        <Route path="users" element={<VendorUsersPage />} />
         <Route path="settings" element={<VendorSettingsPage />} />
         <Route path="*" element={<Navigate to="/vendor/dashboard" replace />} />
       </Routes>

@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
-import type { AuthSessionUser, SidebarModuleKey } from '../src/shared/types.js';
-import { getVendorById } from './store.js';
+import {
+  SIDEBAR_PERMISSION_MAP,
+  type AuthSessionUser,
+  type PermissionModuleKey,
+  type SidebarModuleKey,
+} from '../src/shared/types.js';
+import { getVendorById, getVendorRoleById, getVendorUserById } from './store.js';
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -119,6 +124,13 @@ export function requireVendorModule(moduleKey: SidebarModuleKey) {
         res.status(404).json({ error: 'Vendor not found' });
         return;
       }
+      if (req.authUser?.vendorUserId) {
+        const staffUser = await getVendorUserById(req.authUser.vendorUserId);
+        if (!staffUser || staffUser.vendorId !== vendorId || !staffUser.active) {
+          res.status(403).json({ error: 'Staff account is inactive or not found.' });
+          return;
+        }
+      }
       if (!vendor.entitlements.sidebarModules[moduleKey]) {
         res.status(403).json({
           error: `Module "${moduleKey}" is disabled for your restaurant. Contact Super Admin.`,
@@ -127,6 +139,72 @@ export function requireVendorModule(moduleKey: SidebarModuleKey) {
         return;
       }
       next();
+    });
+  };
+}
+
+// Reverse lookup: which sidebar module gates a given RBAC permission module.
+const PERM_TO_SIDEBAR = new Map<PermissionModuleKey, SidebarModuleKey>();
+for (const [sbKey, meta] of Object.entries(SIDEBAR_PERMISSION_MAP) as [
+  SidebarModuleKey,
+  { perm: PermissionModuleKey; sidebar: SidebarModuleKey },
+][]) {
+  if (!PERM_TO_SIDEBAR.has(meta.perm)) PERM_TO_SIDEBAR.set(meta.perm, meta.sidebar);
+}
+
+/**
+ * Three-level authorization:
+ *  1. Super Admin module entitlement (sidebarModules) must be enabled.
+ *  2. Vendor "owner" sessions (no vendorUserId) get full access.
+ *  3. Staff vendor users must have the requested action in their role's permissions.
+ */
+export function requireVendorPermission(perm: PermissionModuleKey, action: string, sidebarKey?: SidebarModuleKey) {
+  const gateKey = sidebarKey ?? PERM_TO_SIDEBAR.get(perm) ?? 'settings';
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    requireVendor(req, res, async () => {
+      const vendorId = req.authUser?.vendorId;
+      if (!vendorId) {
+        res.status(403).json({ error: 'Vendor scope missing' });
+        return;
+      }
+      try {
+        const vendor = await getVendorById(vendorId);
+        if (!vendor) {
+          res.status(404).json({ error: 'Vendor not found' });
+          return;
+        }
+        if (!vendor.entitlements.sidebarModules[gateKey]) {
+          res.status(403).json({
+            error: `Module "${gateKey}" is disabled for your restaurant. Contact Super Admin.`,
+            code: 'MODULE_DISABLED',
+          });
+          return;
+        }
+
+        // Owner account (primary vendor login) has unrestricted access.
+        if (!req.authUser?.vendorUserId) {
+          next();
+          return;
+        }
+
+        const staffUser = await getVendorUserById(req.authUser.vendorUserId);
+        if (!staffUser || staffUser.vendorId !== vendorId || !staffUser.active) {
+          res.status(403).json({ error: 'Staff account is inactive or not found.' });
+          return;
+        }
+        const role = await getVendorRoleById(staffUser.roleId);
+        const allowed = role?.permissions?.[perm] || [];
+        if (!allowed.includes(action)) {
+          res.status(403).json({
+            error: `You do not have "${action}" permission for ${perm}.`,
+            code: 'PERMISSION_DENIED',
+          });
+          return;
+        }
+        next();
+      } catch (err) {
+        next(err);
+      }
     });
   };
 }

@@ -6,7 +6,7 @@ import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import type { NotificationTemplate } from '../../shared/types';
 
 export default function VendorCampaignsPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, can } = useAuth();
   const { vendor, campaigns, logs, templates, reload } = useVendorWorkspace();
 
   const [title, setTitle] = useState('');
@@ -27,6 +27,8 @@ export default function VendorCampaignsPage() {
   const waAdminOn = vendor.entitlements.whatsappAlerts;
   const emAdminOn = vendor.entitlements.emailAlerts;
   const selectedChannelAllowed = channel === 'whatsapp' ? waAdminOn : emAdminOn;
+  const canCreateCampaign = can('offers', 'create');
+  const canEditTemplates = can('offers', 'edit');
 
   const handleLaunchCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,7 +217,7 @@ export default function VendorCampaignsPage() {
 
             <button
               type="submit"
-              disabled={sending || !selectedChannelAllowed}
+              disabled={sending || !selectedChannelAllowed || !canCreateCampaign}
               className="w-full py-2.5 rounded-lg text-white text-sm font-medium flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ backgroundColor: vendor.settings.primaryColor }}
             >
@@ -256,6 +258,7 @@ export default function VendorCampaignsPage() {
                           </span>
                         </p>
                       </div>
+                      {canEditTemplates && (
                       <button
                         type="button"
                         onClick={() => {
@@ -267,6 +270,7 @@ export default function VendorCampaignsPage() {
                       >
                         Edit Template
                       </button>
+                      )}
                     </div>
                     {editingTpl?.id === tpl.id ? (
                       <form onSubmit={handleSaveTemplate} className="space-y-2 pt-1">

@@ -20,6 +20,7 @@ import {
   Phone,
   Plus,
   Search,
+  Send,
   ShoppingBag,
   ShoppingCart,
   SlidersHorizontal,
@@ -48,6 +49,7 @@ import type {
   OrderType,
   PaymentIntentResponse,
   PublicVendorProfile,
+  ReviewSummary,
   SpecialOffer,
 } from '../shared/types';
 
@@ -113,9 +115,24 @@ function DietarySquare({ dietary }: { dietary: DietaryType }) {
   );
 }
 
+interface PublicReview {
+  id: string;
+  customerName: string;
+  rating: number;
+  message: string;
+  vendorReply?: string;
+  createdAt: string;
+}
+
 const storefrontMemoryCache = new Map<
   string,
-  { vendor: PublicVendorProfile; menuItems: MenuItem[]; tables: PublicTableOption[] }
+  {
+    vendor: PublicVendorProfile;
+    menuItems: MenuItem[];
+    tables: PublicTableOption[];
+    reviews: PublicReview[];
+    reviewSummary: ReviewSummary;
+  }
 >();
 
 export default function PublicQrMenuPage() {
@@ -131,6 +148,10 @@ export default function PublicQrMenuPage() {
   const [vendor, setVendor] = useState<PublicVendorProfile | null>(cachedStorefront?.vendor || null);
   const [menuItems, setMenuItems] = useState<MenuItem[]>(cachedStorefront?.menuItems || []);
   const [tables, setTables] = useState<PublicTableOption[]>(cachedStorefront?.tables || []);
+  const [reviews, setReviews] = useState<PublicReview[]>(cachedStorefront?.reviews || []);
+  const [reviewSummary, setReviewSummary] = useState<ReviewSummary>(
+    cachedStorefront?.reviewSummary || { average: 0, count: 0 }
+  );
   const [loading, setLoading] = useState(!cachedStorefront);
   const [notFoundError, setNotFoundError] = useState('');
   const [showSplash, setShowSplash] = useState(!cachedStorefront);
@@ -182,6 +203,15 @@ export default function PublicQrMenuPage() {
   const [ratingError, setRatingError] = useState('');
   const [ratingDone, setRatingDone] = useState(false);
 
+  // Standalone feedback form (lands as pending in vendor dashboard)
+  const [fbName, setFbName] = useState('');
+  const [fbRating, setFbRating] = useState(0);
+  const [fbMessage, setFbMessage] = useState('');
+  const [fbPhone, setFbPhone] = useState('');
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbError, setFbError] = useState('');
+  const [fbDone, setFbDone] = useState(false);
+
   // Customer-initiated order cancellation
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -221,14 +251,20 @@ export default function PublicQrMenuPage() {
       }
       const nextMenu = data.menuItems || [];
       const nextTables = data.tables || [];
+      const nextReviews = data.reviews || [];
+      const nextSummary = data.reviewSummary || { average: 0, count: 0 };
       setVendor(data.vendor);
       setMenuItems(nextMenu);
       setTables(nextTables);
+      setReviews(nextReviews);
+      setReviewSummary(nextSummary);
       if (data.vendor) {
         storefrontMemoryCache.set(vendorSlug.toLowerCase(), {
           vendor: data.vendor,
           menuItems: nextMenu,
           tables: nextTables,
+          reviews: nextReviews,
+          reviewSummary: nextSummary,
         });
       }
 
@@ -356,7 +392,7 @@ export default function PublicQrMenuPage() {
           collectEmail: updated.entitlements.collectEmail === true || updated.entitlements.emailAlerts,
         },
       });
-    } else if (evt.type === 'menu:updated') {
+    } else if (evt.type === 'menu:updated' || evt.type === 'review:updated') {
       loadStorefront();
     } else if (evt.type === 'order:updated' && trackedOrder && evt.orderId === trackedOrder.id) {
       setTrackedOrder(evt.payload as Order);
@@ -570,6 +606,38 @@ export default function PublicQrMenuPage() {
       setRatingError('Network error. Please try again.');
     } finally {
       setRatingBusy(false);
+    }
+  };
+
+  const submitFeedback = async () => {
+    if (!vendor || fbRating < 1 || fbBusy) return;
+    setFbBusy(true);
+    setFbError('');
+    try {
+      const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/reviews`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: fbName.trim(),
+          rating: fbRating,
+          message: fbMessage.trim(),
+          phone: fbPhone.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFbError((data as { error?: string }).error || 'Could not submit feedback. Please try again.');
+        return;
+      }
+      setFbDone(true);
+      setFbName('');
+      setFbRating(0);
+      setFbMessage('');
+      setFbPhone('');
+    } catch {
+      setFbError('Network error. Please try again.');
+    } finally {
+      setFbBusy(false);
     }
   };
 
@@ -2034,6 +2102,168 @@ export default function PublicQrMenuPage() {
               )}
             </div>
           </aside>
+        </section>
+
+        {/* Customer Reviews & Feedback (only vendor-approved reviews appear) */}
+        <section className="w-full min-w-0 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-stone-950 dark:text-white">
+                What Our Guests Say
+              </h2>
+              <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400 mt-1">
+                Verified reviews from customers, moderated by {vendor.settings.restaurantName}.
+              </p>
+            </div>
+            {reviewSummary.count > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20">
+                  <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
+                  <span className="font-display text-sm font-bold text-stone-900 dark:text-white">
+                    {reviewSummary.average.toFixed(1)}
+                  </span>
+                  <span className="text-[11px] text-stone-500 dark:text-stone-400">
+                    ({reviewSummary.count} review{reviewSummary.count === 1 ? '' : 's'})
+                  </span>
+                </span>
+              </div>
+            )}
+          </div>
+
+          {reviews.length > 0 ? (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {reviews.slice(0, 9).map((r) => (
+                <article
+                  key={r.id}
+                  className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] p-5 flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0" style={{ backgroundColor: primary }}>
+                        {r.customerName.trim().charAt(0).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-stone-900 dark:text-white truncate">{r.customerName}</p>
+                        <p className="text-[11px] text-stone-400">
+                          {new Date(r.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <Star
+                          key={n}
+                          className={`w-3.5 h-3.5 ${n <= r.rating ? 'text-amber-500 fill-amber-500' : 'text-stone-300 dark:text-stone-600'}`}
+                        />
+                      ))}
+                    </span>
+                  </div>
+                  <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed flex-1">
+                    {r.message}
+                  </p>
+                  {r.vendorReply && (
+                    <div className="rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/70 dark:border-stone-700 px-3.5 py-2.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-[var(--tc-primary)]">
+                        Response from {vendor.settings.restaurantName}
+                      </p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 mt-1 leading-relaxed">{r.vendorReply}</p>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-stone-300 dark:border-stone-700 bg-white/60 dark:bg-[#1C1917]/60 p-8 text-center">
+              <Star className="w-8 h-8 text-amber-400 mx-auto mb-2" />
+              <p className="text-sm font-semibold text-stone-800 dark:text-stone-200">No reviews yet</p>
+              <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                Be the first to share your experience after your next visit.
+              </p>
+            </div>
+          )}
+
+          {/* Feedback form — submissions stay pending until the restaurant approves them */}
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] p-5 sm:p-6">
+            {fbDone ? (
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-6 h-6 text-emerald-500 shrink-0" />
+                <div>
+                  <p className="text-sm font-bold text-stone-900 dark:text-white">Thank you for your feedback!</p>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                    Your review was submitted and will appear on this page once approved by the restaurant.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFbDone(false)}
+                  className="ml-auto text-xs font-semibold text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
+                >
+                  Write another
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-stone-900 dark:text-white">Share your experience</h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                    Reviews are reviewed by the restaurant before being published.
+                  </p>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <input
+                    value={fbName}
+                    onChange={(e) => setFbName(e.target.value)}
+                    placeholder="Your name"
+                    className="px-3.5 py-2.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-sm text-stone-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[var(--tc-primary)]/30"
+                  />
+                  <input
+                    value={fbPhone}
+                    onChange={(e) => setFbPhone(e.target.value)}
+                    placeholder="Phone (optional)"
+                    className="px-3.5 py-2.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-sm text-stone-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[var(--tc-primary)]/30"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-stone-600 dark:text-stone-300 mr-1">Your rating:</span>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setFbRating(n)}
+                      className="cursor-pointer p-0.5"
+                      aria-label={`${n} stars`}
+                    >
+                      <Star
+                        className={`w-6 h-6 transition-colors ${
+                          n <= fbRating ? 'text-amber-500 fill-amber-500' : 'text-stone-300 dark:text-stone-600'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  value={fbMessage}
+                  onChange={(e) => setFbMessage(e.target.value)}
+                  rows={3}
+                  placeholder="Tell others about the food, service, and ambience..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-sm text-stone-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[var(--tc-primary)]/30 resize-none"
+                />
+                {fbError && <p className="text-xs text-red-600 dark:text-red-400">{fbError}</p>}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={fbBusy || fbRating < 1 || fbName.trim().length < 2 || fbMessage.trim().length < 4}
+                    onClick={submitFeedback}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: primary }}
+                  >
+                    <Send className="w-4 h-4" />
+                    {fbBusy ? 'Submitting...' : 'Submit Review'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Venue Details Footer */}

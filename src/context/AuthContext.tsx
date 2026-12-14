@@ -1,11 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiUrl } from '../api';
-import type { AuthSessionUser, Vendor } from '../shared/types';
+import type { AuthSessionUser, PermissionModuleKey, Vendor, VendorPermissions, VendorUser } from '../shared/types';
 
 interface AuthContextValue {
   token: string | null;
   user: AuthSessionUser | null;
   vendor: Vendor | null;
+  permissions: VendorPermissions | null;
+  roleName: string | null;
+  vendorUser: VendorUser | null;
+  isVendorOwner: boolean;
+  can: (perm: PermissionModuleKey, action: string) => boolean;
   loginSuperAdmin: (identifier: string, password: string) => Promise<AuthSessionUser>;
   loginVendor: (identifier: string, password: string) => Promise<{ user: AuthSessionUser; vendor: Vendor }>;
   logout: () => void;
@@ -54,6 +59,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(initialSession?.token ?? null);
   const [user, setUser] = useState<AuthSessionUser | null>(initialSession?.user ?? null);
   const [vendor, setVendor] = useState<Vendor | null>(initialSession?.vendor ?? null);
+  const [permissions, setPermissions] = useState<VendorPermissions | null>(null);
+  const [roleName, setRoleName] = useState<string | null>(null);
+  const [vendorUser, setVendorUser] = useState<VendorUser | null>(null);
 
   // Revalidate the persisted session against the server on reload
   useEffect(() => {
@@ -71,9 +79,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setVendor(null);
           return;
         }
-        const data = (await res.json()) as { user: AuthSessionUser; vendor?: Vendor };
+        const data = (await res.json()) as {
+          user: AuthSessionUser;
+          vendor?: Vendor;
+          permissions?: VendorPermissions;
+          roleName?: string;
+          vendorUser?: VendorUser;
+        };
         setUser(data.user);
         if (data.vendor) setVendor(data.vendor);
+        setPermissions(data.permissions || null);
+        setRoleName(data.roleName || null);
+        setVendorUser(data.vendorUser || null);
         writeStoredSession({ token: initialSession.token, user: data.user, vendor: data.vendor ?? null });
       })
       .catch(() => {
@@ -117,6 +134,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     setVendor(null);
+    setPermissions(null);
+    setRoleName(null);
+    setVendorUser(null);
     writeStoredSession({ token: data.token, user: data.user, vendor: null });
     return data.user as AuthSessionUser;
   }, []);
@@ -134,6 +154,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     setVendor(data.vendor);
+    setPermissions(data.permissions || null);
+    setRoleName(data.roleName || null);
+    setVendorUser(data.vendorUser || null);
     writeStoredSession({ token: data.token, user: data.user, vendor: data.vendor });
     return { user: data.user as AuthSessionUser, vendor: data.vendor as Vendor };
   }, []);
@@ -142,6 +165,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null);
     setUser(null);
     setVendor(null);
+    setPermissions(null);
+    setRoleName(null);
+    setVendorUser(null);
     writeStoredSession(null);
   }, []);
 
@@ -149,12 +175,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setVendor(nextVendor);
   }, []);
 
+  const isVendorOwner = user?.role === 'vendor' && !user.vendorUserId;
+
+  const can = useCallback(
+    (perm: PermissionModuleKey, action: string): boolean => {
+      if (user?.role !== 'vendor') return true;
+      if (!user.vendorUserId) return true; // owner account
+      return (permissions?.[perm] || []).includes(action);
+    },
+    [user, permissions]
+  );
+
   return (
     <AuthContext.Provider
       value={{
         token,
         user,
         vendor,
+        permissions,
+        roleName,
+        vendorUser,
+        isVendorOwner,
+        can,
         loginSuperAdmin,
         loginVendor,
         logout,

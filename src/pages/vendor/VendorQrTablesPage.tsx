@@ -14,7 +14,7 @@ import type { DiningTable } from '../../shared/types';
 const TABLES_PAGE_SIZE = 12;
 
 export default function VendorQrTablesPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, can } = useAuth();
   const { vendor, tables } = useVendorWorkspace();
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -49,6 +49,8 @@ export default function VendorQrTablesPage() {
   }, [vendor, tables]);
 
   if (!vendor) return null;
+  const canCreateTable = can('tables_qr', 'create');
+  const canDeleteTable = can('tables_qr', 'delete');
 
   const totalPages = Math.max(1, Math.ceil(tables.length / TABLES_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -106,6 +108,7 @@ export default function VendorQrTablesPage() {
             <ViewToggle mode={viewMode} onChange={setViewMode} />
           </div>
 
+          {canCreateTable && (
           <form onSubmit={handleCreate} className="flex flex-wrap items-end gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Table Code</label>
@@ -158,6 +161,7 @@ export default function VendorQrTablesPage() {
             </button>
             {error && <p className="w-full text-xs text-red-600">{error}</p>}
           </form>
+          )}
         </div>
 
         {viewMode === 'grid' ? (
@@ -179,6 +183,7 @@ export default function VendorQrTablesPage() {
                         {t.label} · {t.zone}
                       </p>
                     </div>
+                    {canDeleteTable && (
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(t)}
@@ -187,6 +192,7 @@ export default function VendorQrTablesPage() {
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                    )}
                   </div>
 
                   <div className="my-3">
@@ -334,6 +340,7 @@ export default function VendorQrTablesPage() {
                               <ExternalLink className="w-3.5 h-3.5" />
                               Open
                             </Link>
+                            {canDeleteTable && (
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(t)}
@@ -342,6 +349,7 @@ export default function VendorQrTablesPage() {
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                            )}
                           </div>
                         </td>
                       </tr>

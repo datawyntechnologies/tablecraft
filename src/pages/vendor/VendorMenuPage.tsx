@@ -40,7 +40,7 @@ const DIETARY_LABELS: Record<DietaryType, string> = {
 };
 
 export default function VendorMenuPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, can } = useAuth();
   const { vendor, menuItems, reload } = useVendorWorkspace();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -112,6 +112,11 @@ export default function VendorMenuPage() {
 
   if (!vendor) return null;
   const cur = vendor.settings.currencySymbol;
+  const canCreateDish = can('menu', 'create');
+  const canEditDish = can('menu', 'edit');
+  const canDeleteDish = can('menu', 'delete');
+  const canCreateCat = can('categories', 'create');
+  const canDeleteCat = can('categories', 'delete');
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -321,6 +326,7 @@ export default function VendorMenuPage() {
               </p>
             </div>
 
+            {canCreateCat && (
             <form onSubmit={handleAddCategory} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <input
                 type="text"
@@ -338,6 +344,7 @@ export default function VendorMenuPage() {
                 {addingCategory ? 'Adding...' : 'Add Category'}
               </button>
             </form>
+            )}
           </div>
 
           {(categoryError || categoryFeedback) && (
@@ -397,6 +404,7 @@ export default function VendorMenuPage() {
                     <span>{cat}</span>
                     <span className="font-mono text-[11px] opacity-75">({count})</span>
                   </button>
+                  {canDeleteCat && (
                   <button
                     type="button"
                     onClick={() => setDeleteCategoryTarget(cat)}
@@ -410,6 +418,7 @@ export default function VendorMenuPage() {
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
+                  )}
                 </div>
               );
             })}
@@ -450,6 +459,7 @@ export default function VendorMenuPage() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <ViewToggle mode={viewMode} onChange={setViewMode} />
+            {canCreateDish && (
             <button
               type="button"
               onClick={openNew}
@@ -459,6 +469,7 @@ export default function VendorMenuPage() {
               <Plus className="w-4 h-4" />
               Add Dish
             </button>
+            )}
           </div>
         </div>
 
@@ -554,6 +565,7 @@ export default function VendorMenuPage() {
                       <Eye className="w-3.5 h-3.5" />
                       <span>View</span>
                     </button>
+                    {canEditDish && (
                     <button
                       type="button"
                       onClick={() => openEdit(item)}
@@ -562,6 +574,8 @@ export default function VendorMenuPage() {
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
+                    )}
+                    {canDeleteDish && (
                     <button
                       type="button"
                       onClick={() => setDeleteDishTarget(item)}
@@ -570,6 +584,7 @@ export default function VendorMenuPage() {
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -642,6 +657,7 @@ export default function VendorMenuPage() {
                         <button
                           type="button"
                           onClick={() => toggleAvailability(item)}
+                          disabled={!canEditDish}
                           className={`text-xs font-semibold px-2.5 py-1 rounded cursor-pointer ${
                             item.available
                               ? 'bg-emerald-100 text-emerald-800'
@@ -661,6 +677,7 @@ export default function VendorMenuPage() {
                             <Eye className="w-3.5 h-3.5" />
                             View
                           </button>
+                          {canEditDish && (
                           <button
                             type="button"
                             onClick={() => openEdit(item)}
@@ -669,6 +686,8 @@ export default function VendorMenuPage() {
                             <Edit3 className="w-3.5 h-3.5" />
                             Edit
                           </button>
+                          )}
+                          {canDeleteDish && (
                           <button
                             type="button"
                             onClick={() => setDeleteDishTarget(item)}
@@ -677,6 +696,7 @@ export default function VendorMenuPage() {
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -818,6 +838,7 @@ export default function VendorMenuPage() {
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+              {canDeleteDish && (
               <button
                 type="button"
                 onClick={() => setDeleteDishTarget(viewDish)}
@@ -826,6 +847,7 @@ export default function VendorMenuPage() {
                 <Trash2 className="w-3.5 h-3.5" />
                 Delete Dish
               </button>
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -834,6 +856,7 @@ export default function VendorMenuPage() {
                 >
                   Close
                 </button>
+                {canEditDish && (
                 <button
                   type="button"
                   onClick={() => {
@@ -846,6 +869,7 @@ export default function VendorMenuPage() {
                   <Edit3 className="w-3.5 h-3.5" />
                   Edit Dish
                 </button>
+                )}
               </div>
             </div>
           </div>
@@ -1175,7 +1199,7 @@ export default function VendorMenuPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || !(editing ? canEditDish : canCreateDish)}
                   className="px-5 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium cursor-pointer"
                 >
                   {saving ? 'Saving...' : 'Save Dish'}

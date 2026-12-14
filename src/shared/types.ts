@@ -7,7 +7,9 @@ export type SidebarModuleKey =
   | 'crm'
   | 'campaigns'
   | 'offers'
+  | 'reviews'
   | 'analytics'
+  | 'users'
   | 'settings';
 
 export interface SidebarModuleMeta {
@@ -67,10 +69,22 @@ export const SIDEBAR_MODULES: SidebarModuleMeta[] = [
     description: 'Special offer cards, promo code generator, and promotional popup banner',
   },
   {
+    key: 'reviews',
+    label: 'Reviews & Feedback',
+    path: '/vendor/reviews',
+    description: 'Customer reviews, approval workflow, and public testimonials',
+  },
+  {
     key: 'analytics',
     label: 'Analytics & Reports',
     path: '/vendor/analytics',
     description: 'Category mix, peak hours, and payment mode breakdown',
+  },
+  {
+    key: 'users',
+    label: 'Users & Roles',
+    path: '/vendor/users',
+    description: 'Dashboard staff accounts, custom roles, and permissions',
   },
   {
     key: 'settings',
@@ -450,6 +464,213 @@ export interface PlatformSettings {
   updatedAt: string;
 }
 
+// =========================================================================
+// VENDOR RBAC — PERMISSION CATALOG
+// =========================================================================
+export type PermissionModuleKey =
+  | 'dashboard'
+  | 'orders'
+  | 'menu'
+  | 'categories'
+  | 'tables_qr'
+  | 'pos'
+  | 'crm'
+  | 'reviews'
+  | 'offers'
+  | 'analytics'
+  | 'settings'
+  | 'users';
+
+export interface PermissionActionMeta {
+  key: string;
+  label: string;
+}
+
+export interface PermissionModuleMeta {
+  key: PermissionModuleKey;
+  label: string;
+  actions: PermissionActionMeta[];
+}
+
+export const PERMISSION_CATALOG: PermissionModuleMeta[] = [
+  { key: 'dashboard', label: 'Dashboard', actions: [{ key: 'view', label: 'View' }] },
+  {
+    key: 'orders',
+    label: 'Orders',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'update_status', label: 'Update Status' },
+    ],
+  },
+  {
+    key: 'menu',
+    label: 'Menu Management',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
+    ],
+  },
+  {
+    key: 'categories',
+    label: 'Categories',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
+    ],
+  },
+  {
+    key: 'tables_qr',
+    label: 'Tables & QR',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
+    ],
+  },
+  {
+    key: 'pos',
+    label: 'POS & Billing',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+    ],
+  },
+  {
+    key: 'crm',
+    label: 'Customers / CRM',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
+    ],
+  },
+  {
+    key: 'reviews',
+    label: 'Reviews & Feedback',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'approve', label: 'Approve' },
+      { key: 'hide', label: 'Hide' },
+      { key: 'reply', label: 'Reply' },
+    ],
+  },
+  {
+    key: 'offers',
+    label: 'Offers & Campaigns',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
+    ],
+  },
+  {
+    key: 'analytics',
+    label: 'Analytics',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'export', label: 'Export' },
+    ],
+  },
+  {
+    key: 'settings',
+    label: 'Settings',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'edit', label: 'Edit' },
+    ],
+  },
+  {
+    key: 'users',
+    label: 'User Management',
+    actions: [
+      { key: 'view', label: 'View' },
+      { key: 'create', label: 'Create' },
+      { key: 'edit', label: 'Edit' },
+      { key: 'delete', label: 'Delete' },
+    ],
+  },
+];
+
+export type VendorPermissions = Partial<Record<PermissionModuleKey, string[]>>;
+
+// Maps each sidebar module to the RBAC permission module + sidebar gate that controls it.
+export const SIDEBAR_PERMISSION_MAP: Record<SidebarModuleKey, { perm: PermissionModuleKey; sidebar: SidebarModuleKey }> = {
+  overview: { perm: 'dashboard', sidebar: 'overview' },
+  live_orders: { perm: 'orders', sidebar: 'live_orders' },
+  pos_billing: { perm: 'pos', sidebar: 'pos_billing' },
+  menu: { perm: 'menu', sidebar: 'menu' },
+  qr_tables: { perm: 'tables_qr', sidebar: 'qr_tables' },
+  crm: { perm: 'crm', sidebar: 'crm' },
+  campaigns: { perm: 'offers', sidebar: 'campaigns' },
+  offers: { perm: 'offers', sidebar: 'offers' },
+  reviews: { perm: 'reviews', sidebar: 'reviews' },
+  analytics: { perm: 'analytics', sidebar: 'analytics' },
+  users: { perm: 'users', sidebar: 'users' },
+  settings: { perm: 'settings', sidebar: 'settings' },
+};
+
+// =========================================================================
+// CUSTOMER REVIEWS & FEEDBACK
+// =========================================================================
+export type ReviewStatus = 'pending' | 'published' | 'hidden';
+
+export interface Review {
+  id: string;
+  vendorId: string;
+  orderId?: string;
+  customerName: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  rating: number;
+  message: string;
+  status: ReviewStatus;
+  vendorReply?: string;
+  repliedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewSummary {
+  average: number;
+  count: number;
+}
+
+// =========================================================================
+// VENDOR USERS & CUSTOM ROLES (RBAC)
+// =========================================================================
+export interface VendorRole {
+  id: string;
+  vendorId: string;
+  name: string;
+  permissions: VendorPermissions;
+  isSystem?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VendorUser {
+  id: string;
+  vendorId: string;
+  name: string;
+  username: string;
+  email?: string;
+  passwordHash: string;
+  roleId: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AuthSessionUser {
   role: 'super_admin' | 'vendor';
   userId: string;
@@ -458,6 +679,7 @@ export interface AuthSessionUser {
   name: string;
   vendorId?: string;
   vendorSlug?: string;
+  vendorUserId?: string;
 }
 
 export interface WsEvent {
@@ -475,6 +697,7 @@ export interface WsEvent {
     | 'crm:deleted'
     | 'notification:logged'
     | 'campaign:created'
+    | 'review:updated'
     | 'platform:updated';
   vendorId?: string;
   vendorSlug?: string;

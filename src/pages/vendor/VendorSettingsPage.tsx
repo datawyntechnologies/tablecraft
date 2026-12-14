@@ -20,7 +20,7 @@ const HERO_PRESETS = [
 ];
 
 export default function VendorSettingsPage() {
-  const { apiFetch, setVendorState } = useAuth();
+  const { apiFetch, setVendorState, can } = useAuth();
   const { vendor } = useVendorWorkspace();
 
   const [restaurantName, setRestaurantName] = useState('');
@@ -130,6 +130,7 @@ export default function VendorSettingsPage() {
   }, []);
 
   if (!vendor) return null;
+  const canEditSettings = can('settings', 'edit');
 
   const handleLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -149,6 +150,7 @@ export default function VendorSettingsPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditSettings) return;
     setSaving(true);
     setError('');
     setSavedBanner(false);
@@ -242,6 +244,7 @@ export default function VendorSettingsPage() {
               Preview Website
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
+            {canEditSettings && (
             <button
               type="submit"
               disabled={saving}
@@ -251,6 +254,7 @@ export default function VendorSettingsPage() {
               <Save className="w-4 h-4" />
               {saving ? 'Syncing...' : 'Save & Sync Live'}
             </button>
+            )}
           </div>
         </div>
 

@@ -46,7 +46,9 @@ const DEFAULT_MODULES: Record<SidebarModuleKey, boolean> = {
   crm: true,
   campaigns: true,
   offers: true,
+  reviews: true,
   analytics: true,
+  users: true,
   settings: true,
 };
 

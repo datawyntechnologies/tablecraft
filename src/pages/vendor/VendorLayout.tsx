@@ -15,6 +15,8 @@ import {
   PanelLeftOpen,
   QrCode,
   Settings,
+  ShieldCheck,
+  Star,
   Tag,
   Users,
   Utensils,
@@ -25,7 +27,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { BrandMark } from '../../components/BrandMark';
-import { SIDEBAR_MODULES, type SidebarModuleKey } from '../../shared/types';
+import { SIDEBAR_MODULES, SIDEBAR_PERMISSION_MAP, type SidebarModuleKey } from '../../shared/types';
 
 const MODULE_ICONS: Record<SidebarModuleKey, React.ComponentType<{ className?: string }>> = {
   overview: LayoutDashboard,
@@ -36,7 +38,9 @@ const MODULE_ICONS: Record<SidebarModuleKey, React.ComponentType<{ className?: s
   crm: Users,
   campaigns: Megaphone,
   offers: Tag,
+  reviews: Star,
   analytics: BarChart3,
+  users: ShieldCheck,
   settings: Settings,
 };
 
@@ -50,7 +54,7 @@ let savedVendorCollapsed = false;
 let savedVendorHoverExpanded = false;
 
 export default function VendorLayout({ moduleKey, title, children }: VendorLayoutProps) {
-  const { user, logout } = useAuth();
+  const { user, logout, can } = useAuth();
   const {
     vendor,
     orders,
@@ -84,7 +88,8 @@ export default function VendorLayout({ moduleKey, title, children }: VendorLayou
   }
 
   const isModuleEnabled = (key: SidebarModuleKey) =>
-    vendor.entitlements.sidebarModules[key] ?? (key === 'offers');
+    (vendor.entitlements.sidebarModules[key] ?? (key === 'offers')) &&
+    can(SIDEBAR_PERMISSION_MAP[key].perm, 'view');
 
   const enabledModules = SIDEBAR_MODULES.filter((m) => isModuleEnabled(m.key));
 

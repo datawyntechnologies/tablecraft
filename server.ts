@@ -9,7 +9,7 @@ import {
   requireAuth,
   requireSuperAdmin,
   requireVendor,
-  requireVendorModule,
+  requireVendorPermission,
   signSessionToken,
   verifyPassword,
   verifySessionToken,
@@ -40,15 +40,23 @@ import {
   addCampaign,
   addMenuItem,
   addOrder,
+  addReview,
   addTable,
   addVendor,
+  addVendorRole,
+  addVendorUser,
   deleteCustomer,
   deleteMenuItem,
   deleteOrder,
+  deleteReview,
   deleteTable,
   deleteVendor,
+  deleteVendorRole,
+  deleteVendorUser,
+  findReviewByOrderId,
   findSuperAdminByCredential,
   findVendorByCredential,
+  findVendorUserByCredential,
   getOrderById,
   getOrderByIdGlobal,
   getPlatformAnalytics,
@@ -56,11 +64,15 @@ import {
   getPublicCache,
   getPublicPlatformJsonCache,
   getPublicVendorsListJsonCache,
+  getReviewById,
   getTableById,
   getTableByNumber,
   getVendorById,
   getVendorBySlug,
+  getVendorRoleById,
+  getVendorUserById,
   initStore,
+  invalidatePublicCache,
   listBills,
   listCampaigns,
   listCustomers,
@@ -68,9 +80,14 @@ import {
   listNotificationLogs,
   listNotificationTemplates,
   listOrders,
+  listReviews,
   listTables,
+  listVendorRoles,
+  listVendorUsers,
   listVendors,
+  permissionsWithinScope,
   sanitizeVendor,
+  sanitizeVendorUser,
   setPublicCache,
   setPublicPlatformJsonCache,
   setPublicVendorsListJsonCache,
@@ -79,8 +96,11 @@ import {
   updateNotificationTemplate,
   updateOrder,
   updatePlatformSettings,
+  updateReview,
   updateTable,
   updateVendor,
+  updateVendorRole,
+  updateVendorUser,
   upsertCustomerFromOrder,
 } from './server/store.js';
 import type {
@@ -98,12 +118,18 @@ import type {
   OfferPopupConfig,
   PaymentGatewayProvider,
   PaymentMode,
+  PermissionModuleKey,
   PlatformSettings,
   PublicVendorProfile,
+  Review,
+  ReviewStatus,
   SeoConfig,
   SidebarModuleKey,
   SpecialOffer,
   Vendor,
+  VendorPermissions,
+  VendorRole,
+  VendorUser,
 } from './src/shared/types.js';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -232,6 +258,80 @@ function buildPublicVendorProfile(v: Vendor): PublicVendorProfile {
   };
 }
 
+// =========================================================================
+// RBAC HELPERS
+// =========================================================================
+// Returns 'owner' for the primary vendor account (unrestricted) or the staff
+// user's role permissions. Empty object = no permissions.
+async function actorPermissions(user: AuthSessionUser): Promise<'owner' | VendorPermissions> {
+  if (!user.vendorUserId) return 'owner';
+  const staff = await getVendorUserById(user.vendorUserId);
+  if (!staff || !staff.active) return {};
+  const role = await getVendorRoleById(staff.roleId);
+  return role?.permissions || {};
+}
+
+async function staffHasPermission(
+  user: AuthSessionUser,
+  perm: PermissionModuleKey,
+  action: string
+): Promise<boolean> {
+  const perms = await actorPermissions(user);
+  if (perms === 'owner') return true;
+  return (perms[perm] || []).includes(action);
+}
+
+function sanitizePermissions(raw: unknown): VendorPermissions {
+  const out: VendorPermissions = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const validActions = new Set([
+    'view',
+    'create',
+    'edit',
+    'delete',
+    'update_status',
+    'approve',
+    'hide',
+    'reply',
+    'export',
+  ]);
+  for (const [mod, actions] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(actions)) continue;
+    const clean = Array.from(
+      new Set(actions.filter((a): a is string => typeof a === 'string' && validActions.has(a)))
+    );
+    if (clean.length > 0) {
+      out[mod as keyof VendorPermissions] = clean;
+    }
+  }
+  return out;
+}
+
+function sanitizeReviewMessage(raw: unknown, max = 1000): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, max);
+}
+
+function publicReviewPayload(r: Review) {
+  return {
+    id: r.id,
+    customerName: r.customerName,
+    rating: r.rating,
+    message: r.message,
+    vendorReply: r.vendorReply || undefined,
+    createdAt: r.createdAt,
+  };
+}
+
+async function broadcastReviewChange(review: Review): Promise<void> {
+  const vendor = await getVendorById(review.vendorId);
+  invalidatePublicCache(vendor?.slug);
+  broadcastEvent(
+    { type: 'review:updated', vendorId: review.vendorId, vendorSlug: vendor?.slug, payload: review },
+    [`vendor:${review.vendorId}`, `public:${vendor?.slug || ''}`].filter(Boolean)
+  );
+}
+
 function formatStatusLabel(status: OrderStatus): string {
   switch (status) {
     case 'placed':
@@ -352,28 +452,72 @@ function configureApp(app: express.Express): void {
       res.status(400).json({ error: 'Email/username and password are required.' });
       return;
     }
+
+    // 1) Primary vendor (owner) account
     const vendor = await findVendorByCredential(identifier);
-    if (!vendor || !vendor.passwordHash || !verifyPassword(password, vendor.passwordHash)) {
-      res.status(401).json({ error: 'Invalid restaurant vendor credentials.' });
+    if (vendor && vendor.passwordHash && verifyPassword(password, vendor.passwordHash)) {
+      if (vendor.status === 'suspended') {
+        res.status(403).json({
+          error: 'This restaurant account is currently suspended. Please contact platform support.',
+        });
+        return;
+      }
+      const user: AuthSessionUser = {
+        role: 'vendor',
+        userId: vendor.id,
+        email: vendor.loginEmail,
+        username: vendor.loginUsername,
+        name: vendor.settings.restaurantName,
+        vendorId: vendor.id,
+        vendorSlug: vendor.slug,
+      };
+      const token = signSessionToken(user);
+      res.json({ token, user, vendor: sanitizeVendor(vendor) });
       return;
     }
-    if (vendor.status === 'suspended') {
-      res.status(403).json({
-        error: 'This restaurant account is currently suspended. Please contact platform support.',
+
+    // 2) Staff user account created inside the vendor dashboard
+    const staff = await findVendorUserByCredential(identifier);
+    if (staff && verifyPassword(password, staff.passwordHash)) {
+      const owner = await getVendorById(staff.vendorId);
+      if (!owner) {
+        res.status(401).json({ error: 'Invalid restaurant vendor credentials.' });
+        return;
+      }
+      if (owner.status === 'suspended') {
+        res.status(403).json({
+          error: 'This restaurant account is currently suspended. Please contact platform support.',
+        });
+        return;
+      }
+      if (!staff.active) {
+        res.status(403).json({ error: 'This staff account has been deactivated. Contact your manager.' });
+        return;
+      }
+      const user: AuthSessionUser = {
+        role: 'vendor',
+        userId: staff.id,
+        email: staff.email || staff.username,
+        username: staff.username,
+        name: staff.name,
+        vendorId: owner.id,
+        vendorSlug: owner.slug,
+        vendorUserId: staff.id,
+      };
+      const role = await getVendorRoleById(staff.roleId);
+      const token = signSessionToken(user);
+      res.json({
+        token,
+        user,
+        vendor: sanitizeVendor(owner),
+        permissions: role?.permissions || {},
+        roleName: role?.name || 'Staff',
+        vendorUser: sanitizeVendorUser(staff),
       });
       return;
     }
-    const user: AuthSessionUser = {
-      role: 'vendor',
-      userId: vendor.id,
-      email: vendor.loginEmail,
-      username: vendor.loginUsername,
-      name: vendor.settings.restaurantName,
-      vendorId: vendor.id,
-      vendorSlug: vendor.slug,
-    };
-    const token = signSessionToken(user);
-    res.json({ token, user, vendor: sanitizeVendor(vendor) });
+
+    res.status(401).json({ error: 'Invalid restaurant vendor credentials.' });
   });
 
   app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
@@ -388,7 +532,19 @@ function configureApp(app: express.Express): void {
         res.status(403).json({ error: 'Account suspended' });
         return;
       }
-      res.json({ user, vendor: sanitizeVendor(vendor) });
+      const payload: Record<string, unknown> = { user, vendor: sanitizeVendor(vendor) };
+      if (user.vendorUserId) {
+        const staff = await getVendorUserById(user.vendorUserId);
+        if (!staff || staff.vendorId !== vendor.id || !staff.active) {
+          res.status(403).json({ error: 'Staff account is inactive or not found.' });
+          return;
+        }
+        const role = await getVendorRoleById(staff.roleId);
+        payload.permissions = role?.permissions || {};
+        payload.roleName = role?.name || 'Staff';
+        payload.vendorUser = sanitizeVendorUser(staff);
+      }
+      res.json(payload);
       return;
     }
     res.json({ user });
@@ -866,15 +1022,19 @@ function configureApp(app: express.Express): void {
   app.get('/api/vendor/bootstrap', requireVendor, async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const vendor = (await getVendorById(vendorId))!;
+    const perms = await actorPermissions(req.authUser!);
+    const can = (m: PermissionModuleKey, a: string) =>
+      perms === 'owner' || (perms[m] || []).includes(a);
+
     const [tables, menuItems, orders, bills, customers, templates, logs, campaigns] = await Promise.all([
-      listTables(vendorId),
-      listMenuItems(vendorId),
-      listOrders(vendorId),
-      listBills(vendorId),
-      listCustomers(vendorId),
-      listNotificationTemplates(vendorId),
-      listNotificationLogs(vendorId),
-      listCampaigns(vendorId),
+      can('tables_qr', 'view') || can('pos', 'view') || can('orders', 'view') ? listTables(vendorId) : Promise.resolve([]),
+      can('menu', 'view') ? listMenuItems(vendorId) : Promise.resolve([]),
+      can('orders', 'view') ? listOrders(vendorId) : Promise.resolve([]),
+      can('pos', 'view') ? listBills(vendorId) : Promise.resolve([]),
+      can('crm', 'view') ? listCustomers(vendorId) : Promise.resolve([]),
+      can('offers', 'view') ? listNotificationTemplates(vendorId) : Promise.resolve([]),
+      can('offers', 'view') ? listNotificationLogs(vendorId) : Promise.resolve([]),
+      can('offers', 'view') ? listCampaigns(vendorId) : Promise.resolve([]),
     ]);
 
     res.json({
@@ -891,7 +1051,7 @@ function configureApp(app: express.Express): void {
   });
 
   // --- Vendor Settings & Branding ---
-  app.put('/api/vendor/settings', requireVendorModule('settings'), async (req: AuthedRequest, res) => {
+  app.put('/api/vendor/settings', requireVendorPermission('settings', 'edit', 'settings'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as Partial<Vendor['settings']>;
 
@@ -1047,7 +1207,7 @@ function configureApp(app: express.Express): void {
   });
 
   // --- Dedicated Special Offers & Promotional Popup Management ---
-  app.put('/api/vendor/offers', requireVendorModule('offers'), async (req: AuthedRequest, res) => {
+  app.put('/api/vendor/offers', requireVendorPermission('offers', 'edit', 'offers'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as { specialOffers?: unknown; offerPopup?: unknown };
     const popupImageUrl =
@@ -1093,7 +1253,7 @@ function configureApp(app: express.Express): void {
   });
 
   // --- Separate Menu Category Management ---
-  app.post('/api/vendor/categories', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/categories', requireVendorPermission('categories', 'create', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const { name } = req.body as { name?: string };
     const clean = typeof name === 'string' ? name.trim() : '';
@@ -1135,7 +1295,7 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ categories: nextCats, vendor: updated });
   });
 
-  app.delete('/api/vendor/categories/:name', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/categories/:name', requireVendorPermission('categories', 'delete', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const targetName = decodeURIComponent(req.params.name || '').trim();
     if (!targetName) {
@@ -1189,12 +1349,12 @@ function configureApp(app: express.Express): void {
   });
 
   // --- Menu Management ---
-  app.get('/api/vendor/menu', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+  app.get('/api/vendor/menu', requireVendorPermission('menu', 'view', 'menu'), async (req: AuthedRequest, res) => {
     const items = await listMenuItems(req.authUser!.vendorId!);
     res.json({ menuItems: items });
   });
 
-  app.post('/api/vendor/menu', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/menu', requireVendorPermission('menu', 'create', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as Partial<MenuItem>;
     if (!body.name?.trim() || !body.category?.trim() || typeof body.price !== 'number') {
@@ -1260,7 +1420,7 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ item });
   });
 
-  app.patch('/api/vendor/menu/:itemId', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+  app.patch('/api/vendor/menu/:itemId', requireVendorPermission('menu', 'edit', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as Partial<MenuItem>;
     if (!isSafeImageUrl(body.imageUrl)) {
@@ -1320,7 +1480,7 @@ function configureApp(app: express.Express): void {
     res.json({ item: updated });
   });
 
-  app.delete('/api/vendor/menu/:itemId', requireVendorModule('menu'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/menu/:itemId', requireVendorPermission('menu', 'delete', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const ok = await deleteMenuItem(vendorId, req.params.itemId);
     if (!ok) {
@@ -1336,7 +1496,7 @@ function configureApp(app: express.Express): void {
   });
 
   // --- Tables & QR Codes ---
-  app.post('/api/vendor/tables', requireVendorModule('qr_tables'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/tables', requireVendorPermission('tables_qr', 'create', 'qr_tables'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const { number, label, capacity, zone } = req.body as {
       number?: string;
@@ -1368,7 +1528,7 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ table });
   });
 
-  app.delete('/api/vendor/tables/:tableId', requireVendorModule('qr_tables'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/tables/:tableId', requireVendorPermission('tables_qr', 'delete', 'qr_tables'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const ok = await deleteTable(vendorId, req.params.tableId);
     if (!ok) {
@@ -1380,7 +1540,7 @@ function configureApp(app: express.Express): void {
   });
 
   // --- Live Orders & KOT Status Progression ---
-  app.patch('/api/vendor/orders/:orderId/status', requireVendorModule('live_orders'), async (req: AuthedRequest, res) => {
+  app.patch('/api/vendor/orders/:orderId/status', requireVendorPermission('orders', 'update_status', 'live_orders'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const { status } = req.body as { status?: OrderStatus };
     const validStatuses: OrderStatus[] = ['placed', 'preparing', 'ready', 'completed', 'cancelled'];
@@ -1462,7 +1622,7 @@ function configureApp(app: express.Express): void {
     res.json({ order: updated });
   });
 
-  app.delete('/api/vendor/orders/:orderId', requireVendorModule('live_orders'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/orders/:orderId', requireVendorPermission('orders', 'edit', 'live_orders'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const existing = await getOrderById(vendorId, req.params.orderId);
     if (!existing) {
@@ -1482,7 +1642,7 @@ function configureApp(app: express.Express): void {
   });
 
   // --- POS Billing & Walk-In / Merged Table Settlement ---
-  app.post('/api/vendor/pos/orders', requireVendorModule('pos_billing'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/pos/orders', requireVendorPermission('pos', 'create', 'pos_billing'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const vendor = (await getVendorById(vendorId))!;
     const body = req.body as {
@@ -1663,7 +1823,7 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ order, bill: createdBill });
   });
 
-  app.post('/api/vendor/pos/settle', requireVendorModule('pos_billing'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/pos/settle', requireVendorPermission('pos', 'edit', 'pos_billing'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const vendor = (await getVendorById(vendorId))!;
     const { orderIds, tableId, discountAmount, paymentMode, splitDetails } = req.body as {
@@ -1801,12 +1961,12 @@ function configureApp(app: express.Express): void {
   });
 
   // --- CRM & Campaigns ---
-  app.get('/api/vendor/customers', requireVendorModule('crm'), async (req: AuthedRequest, res) => {
+  app.get('/api/vendor/customers', requireVendorPermission('crm', 'view', 'crm'), async (req: AuthedRequest, res) => {
     const customers = await listCustomers(req.authUser!.vendorId!);
     res.json({ customers });
   });
 
-  app.delete('/api/vendor/customers/:customerId', requireVendorModule('crm'), async (req: AuthedRequest, res) => {
+  app.delete('/api/vendor/customers/:customerId', requireVendorPermission('crm', 'delete', 'crm'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const ok = await deleteCustomer(vendorId, req.params.customerId);
     if (!ok) {
@@ -1826,6 +1986,10 @@ function configureApp(app: express.Express): void {
     // Allow trigger from either Campaigns module or CRM 1-click promo
     if (!vendor.entitlements.sidebarModules.campaigns && !vendor.entitlements.sidebarModules.crm) {
       res.status(403).json({ error: 'Campaigns and CRM modules are disabled for this vendor.' });
+      return;
+    }
+    if (!(await staffHasPermission(req.authUser!, 'offers', 'create'))) {
+      res.status(403).json({ error: 'You do not have "create" permission for Offers & Campaigns.', code: 'PERMISSION_DENIED' });
       return;
     }
 
@@ -1906,7 +2070,7 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ campaign });
   });
 
-  app.put('/api/vendor/templates/:templateId', requireVendorModule('campaigns'), async (req: AuthedRequest, res) => {
+  app.put('/api/vendor/templates/:templateId', requireVendorPermission('offers', 'edit', 'campaigns'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const { subject, body } = req.body as { subject?: string; body?: string };
     const updated = await updateNotificationTemplate(vendorId, req.params.templateId, { subject, body });
@@ -1915,6 +2079,406 @@ function configureApp(app: express.Express): void {
       return;
     }
     res.json({ template: updated });
+  });
+
+  // =========================================================================
+  // REVIEWS & FEEDBACK MANAGEMENT (Vendor Dashboard)
+  // =========================================================================
+  app.get('/api/vendor/reviews', requireVendorPermission('reviews', 'view', 'reviews'), async (req: AuthedRequest, res) => {
+    const reviews = await listReviews(req.authUser!.vendorId!);
+    res.json({ reviews });
+  });
+
+  app.patch('/api/vendor/reviews/:reviewId', requireVendor, async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const review = await getReviewById(req.params.reviewId);
+    if (!review || review.vendorId !== vendorId) {
+      res.status(404).json({ error: 'Review not found' });
+      return;
+    }
+    const vendor = (await getVendorById(vendorId))!;
+    if (!vendor.entitlements.sidebarModules.reviews) {
+      res.status(403).json({ error: 'Reviews module is disabled for this vendor.', code: 'MODULE_DISABLED' });
+      return;
+    }
+
+    const body = req.body as { status?: ReviewStatus; vendorReply?: string; clearReply?: boolean };
+    const nextStatus = body.status;
+    const hasStatus = nextStatus !== undefined;
+    const hasReply = body.vendorReply !== undefined || body.clearReply === true;
+
+    if (!hasStatus && !hasReply) {
+      res.status(400).json({ error: 'Nothing to update.' });
+      return;
+    }
+    if (hasStatus && !['pending', 'published', 'hidden'].includes(nextStatus!)) {
+      res.status(400).json({ error: 'Invalid review status.' });
+      return;
+    }
+
+    // Staff users need the specific action permission(s); owner bypasses.
+    if (hasStatus) {
+      const action = nextStatus === 'published' ? 'approve' : 'hide';
+      if (!(await staffHasPermission(req.authUser!, 'reviews', action))) {
+        res.status(403).json({ error: 'Missing reviews moderation permission.', code: 'PERMISSION_DENIED' });
+        return;
+      }
+    }
+    if (hasReply && !(await staffHasPermission(req.authUser!, 'reviews', 'reply'))) {
+      res.status(403).json({ error: 'Missing reviews reply permission.', code: 'PERMISSION_DENIED' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const updated = await updateReview(review.id, (r) => ({
+      ...r,
+      status: hasStatus ? nextStatus! : r.status,
+      vendorReply:
+        body.clearReply === true
+          ? undefined
+          : body.vendorReply !== undefined
+            ? sanitizeReviewMessage(body.vendorReply)
+            : r.vendorReply,
+      repliedAt:
+        body.vendorReply !== undefined && body.vendorReply.trim()
+          ? now
+          : body.clearReply === true
+            ? undefined
+            : r.repliedAt,
+      updatedAt: now,
+    }));
+    if (!updated) {
+      res.status(404).json({ error: 'Review not found' });
+      return;
+    }
+    await broadcastReviewChange(updated);
+    res.json({ review: updated });
+  });
+
+  app.delete('/api/vendor/reviews/:reviewId', requireVendorPermission('reviews', 'hide', 'reviews'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const review = await getReviewById(req.params.reviewId);
+    if (!review || review.vendorId !== vendorId) {
+      res.status(404).json({ error: 'Review not found' });
+      return;
+    }
+    await deleteReview(review.id);
+    await broadcastReviewChange(review);
+    res.json({ deleted: true });
+  });
+
+  // =========================================================================
+  // VENDOR USERS & CUSTOM ROLES (RBAC)
+  // =========================================================================
+  app.get('/api/vendor/users', requireVendorPermission('users', 'view', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const [users, roles] = await Promise.all([listVendorUsers(vendorId), listVendorRoles(vendorId)]);
+    res.json({
+      users: users.map(sanitizeVendorUser),
+      roles,
+      currentUserId: req.authUser!.vendorUserId || null,
+      isOwner: !req.authUser!.vendorUserId,
+    });
+  });
+
+  app.get('/api/vendor/roles', requireVendorPermission('users', 'view', 'users'), async (req: AuthedRequest, res) => {
+    const roles = await listVendorRoles(req.authUser!.vendorId!);
+    res.json({ roles });
+  });
+
+  const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,40}$/;
+
+  app.post('/api/vendor/users', requireVendorPermission('users', 'create', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const body = req.body as {
+      name?: string;
+      username?: string;
+      email?: string;
+      password?: string;
+      roleId?: string;
+      active?: boolean;
+    };
+
+    const name = body.name?.trim() || '';
+    const username = (body.username || '').trim().toLowerCase();
+    const email = body.email?.trim().toLowerCase() || '';
+    const password = body.password || '';
+    const roleId = body.roleId?.trim() || '';
+
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Name must be between 2 and 80 characters.' });
+      return;
+    }
+    if (!USERNAME_RE.test(username)) {
+      res.status(400).json({ error: 'Username must be 3-40 chars (letters, numbers, . _ -).' });
+      return;
+    }
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      res.status(400).json({ error: 'Invalid email address.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const role = await getVendorRoleById(roleId);
+    if (!role || role.vendorId !== vendorId) {
+      res.status(400).json({ error: 'Please assign a valid role.' });
+      return;
+    }
+
+    // Staff actors cannot grant permissions beyond their own role.
+    if (req.authUser!.vendorUserId) {
+      const actorPerms = await actorPermissions(req.authUser!);
+      if (actorPerms !== 'owner' && !permissionsWithinScope(role.permissions, actorPerms)) {
+        res.status(403).json({ error: 'You cannot assign a role with permissions beyond your own.', code: 'PERMISSION_DENIED' });
+        return;
+      }
+    }
+
+    if (await findVendorUserByCredential(username) || (email && (await findVendorUserByCredential(email)))) {
+      res.status(409).json({ error: 'Username or email is already in use by another staff account.' });
+      return;
+    }
+    // Avoid colliding with the vendor owner login credentials
+    const ownerHit =
+      (await findVendorByCredential(username)) || (email ? await findVendorByCredential(email) : undefined);
+    if (ownerHit) {
+      res.status(409).json({ error: 'Username or email conflicts with the restaurant owner login.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const user: VendorUser = {
+      id: `vu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      vendorId,
+      name,
+      username,
+      email: email || undefined,
+      passwordHash: hashPassword(password),
+      roleId,
+      active: body.active !== false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await addVendorUser(user);
+    res.status(201).json({ user: sanitizeVendorUser(user) });
+  });
+
+  app.patch('/api/vendor/users/:userId', requireVendorPermission('users', 'edit', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const target = await getVendorUserById(req.params.userId);
+    if (!target || target.vendorId !== vendorId) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (req.authUser!.vendorUserId === target.id) {
+      res.status(400).json({ error: 'You cannot edit your own account here.' });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      username?: string;
+      email?: string;
+      password?: string;
+      roleId?: string;
+      active?: boolean;
+    };
+
+    let nextRole: VendorRole | undefined;
+    if (body.roleId !== undefined) {
+      nextRole = await getVendorRoleById(body.roleId);
+      if (!nextRole || nextRole.vendorId !== vendorId) {
+        res.status(400).json({ error: 'Please assign a valid role.' });
+        return;
+      }
+      if (req.authUser!.vendorUserId) {
+        const actorPerms = await actorPermissions(req.authUser!);
+        if (actorPerms !== 'owner' && !permissionsWithinScope(nextRole.permissions, actorPerms)) {
+          res.status(403).json({ error: 'You cannot assign a role with permissions beyond your own.', code: 'PERMISSION_DENIED' });
+          return;
+        }
+      }
+    }
+
+    const nextUsername = body.username !== undefined ? body.username.trim().toLowerCase() : target.username;
+    if (body.username !== undefined && !USERNAME_RE.test(nextUsername)) {
+      res.status(400).json({ error: 'Username must be 3-40 chars (letters, numbers, . _ -).' });
+      return;
+    }
+    const nextEmail =
+      body.email !== undefined ? (body.email.trim().toLowerCase() || undefined) : target.email;
+    if (nextEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nextEmail)) {
+      res.status(400).json({ error: 'Invalid email address.' });
+      return;
+    }
+    if (body.password !== undefined && (body.password.length < 6 || body.password.length > 128)) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    if (
+      nextUsername !== target.username.toLowerCase() ||
+      (nextEmail || '') !== (target.email || '').toLowerCase()
+    ) {
+      const conflict =
+        (await findVendorUserByCredential(nextUsername)) ||
+        (nextEmail ? await findVendorUserByCredential(nextEmail) : undefined);
+      if (conflict && conflict.id !== target.id) {
+        res.status(409).json({ error: 'Username or email is already in use.' });
+        return;
+      }
+      const ownerHit =
+        (await findVendorByCredential(nextUsername)) ||
+        (nextEmail ? await findVendorByCredential(nextEmail) : undefined);
+      if (ownerHit) {
+        res.status(409).json({ error: 'Username or email conflicts with the restaurant owner login.' });
+        return;
+      }
+    }
+
+    // Prevent deactivating the last active staff user
+    if (body.active === false && target.active) {
+      const all = await listVendorUsers(vendorId);
+      const otherActive = all.filter((u) => u.id !== target.id && u.active);
+      if (otherActive.length === 0) {
+        res.status(400).json({ error: 'Cannot deactivate the last active staff user.' });
+        return;
+      }
+    }
+
+    const updated = await updateVendorUser(target.id, (u) => ({
+      ...u,
+      name: body.name?.trim() || u.name,
+      username: nextUsername,
+      email: nextEmail,
+      passwordHash: body.password ? hashPassword(body.password) : u.passwordHash,
+      roleId: nextRole ? nextRole.id : u.roleId,
+      active: body.active !== undefined ? Boolean(body.active) : u.active,
+      updatedAt: new Date().toISOString(),
+    }));
+    res.json({ user: updated ? sanitizeVendorUser(updated) : null });
+  });
+
+  app.delete('/api/vendor/users/:userId', requireVendorPermission('users', 'delete', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const target = await getVendorUserById(req.params.userId);
+    if (!target || target.vendorId !== vendorId) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (req.authUser!.vendorUserId === target.id) {
+      res.status(400).json({ error: 'You cannot delete your own account.' });
+      return;
+    }
+    await deleteVendorUser(target.id);
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/vendor/roles', requireVendorPermission('users', 'create', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const body = req.body as { name?: string; permissions?: unknown };
+    const name = body.name?.trim() || '';
+    if (name.length < 2 || name.length > 60) {
+      res.status(400).json({ error: 'Role name must be between 2 and 60 characters.' });
+      return;
+    }
+    const permissions = sanitizePermissions(body.permissions);
+    if (req.authUser!.vendorUserId) {
+      const actorPerms = await actorPermissions(req.authUser!);
+      if (actorPerms !== 'owner' && !permissionsWithinScope(permissions, actorPerms)) {
+        res.status(403).json({ error: 'You cannot create a role with permissions beyond your own.', code: 'PERMISSION_DENIED' });
+        return;
+      }
+    }
+    const existing = await listVendorRoles(vendorId);
+    if (existing.some((r) => r.name.toLowerCase() === name.toLowerCase())) {
+      res.status(409).json({ error: 'A role with this name already exists.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const role: VendorRole = {
+      id: `role-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      vendorId,
+      name,
+      permissions,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await addVendorRole(role);
+    res.status(201).json({ role });
+  });
+
+  app.patch('/api/vendor/roles/:roleId', requireVendorPermission('users', 'edit', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const target = await getVendorRoleById(req.params.roleId);
+    if (!target || target.vendorId !== vendorId) {
+      res.status(404).json({ error: 'Role not found' });
+      return;
+    }
+    const body = req.body as { name?: string; permissions?: unknown };
+    const nextName = body.name?.trim() || target.name;
+    if (nextName.length < 2 || nextName.length > 60) {
+      res.status(400).json({ error: 'Role name must be between 2 and 60 characters.' });
+      return;
+    }
+    const nextPermissions =
+      body.permissions !== undefined ? sanitizePermissions(body.permissions) : target.permissions;
+
+    // Non-owner staff cannot expand a role beyond their own permissions,
+    // and cannot edit roles that already exceed their scope.
+    if (req.authUser!.vendorUserId) {
+      const actorPerms = await actorPermissions(req.authUser!);
+      if (actorPerms !== 'owner') {
+        if (!permissionsWithinScope(nextPermissions, actorPerms)) {
+          res.status(403).json({ error: 'You cannot grant permissions beyond your own.', code: 'PERMISSION_DENIED' });
+          return;
+        }
+        if (!permissionsWithinScope(target.permissions, actorPerms)) {
+          res.status(403).json({ error: 'You cannot edit a role that exceeds your own permissions.', code: 'PERMISSION_DENIED' });
+          return;
+        }
+      }
+    }
+
+    const siblings = await listVendorRoles(vendorId);
+    if (siblings.some((r) => r.id !== target.id && r.name.toLowerCase() === nextName.toLowerCase())) {
+      res.status(409).json({ error: 'A role with this name already exists.' });
+      return;
+    }
+
+    const updated = await updateVendorRole(target.id, (r) => ({
+      ...r,
+      name: nextName,
+      permissions: nextPermissions,
+      updatedAt: new Date().toISOString(),
+    }));
+    res.json({ role: updated });
+  });
+
+  app.delete('/api/vendor/roles/:roleId', requireVendorPermission('users', 'delete', 'users'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const target = await getVendorRoleById(req.params.roleId);
+    if (!target || target.vendorId !== vendorId) {
+      res.status(404).json({ error: 'Role not found' });
+      return;
+    }
+    if (req.authUser!.vendorUserId) {
+      const actorPerms = await actorPermissions(req.authUser!);
+      if (actorPerms !== 'owner' && !permissionsWithinScope(target.permissions, actorPerms)) {
+        res.status(403).json({ error: 'You cannot delete a role that exceeds your own permissions.', code: 'PERMISSION_DENIED' });
+        return;
+      }
+    }
+    const users = await listVendorUsers(vendorId);
+    if (users.some((u) => u.roleId === target.id)) {
+      res.status(409).json({ error: 'This role is still assigned to one or more users. Reassign them first.' });
+      return;
+    }
+    await deleteVendorRole(target.id);
+    res.json({ deleted: true });
   });
 
   // =========================================================================
@@ -1991,11 +2555,22 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Restaurant storefront not found.' });
       return;
     }
-    const [menuItems, tables] = await Promise.all([listMenuItems(vendor.id), listTables(vendor.id)]);
+    const [menuItems, tables, allReviews] = await Promise.all([
+      listMenuItems(vendor.id),
+      listTables(vendor.id),
+      listReviews(vendor.id),
+    ]);
+    const publishedReviews = allReviews.filter((r) => r.status === 'published');
+    const ratingSum = publishedReviews.reduce((s, r) => s + r.rating, 0);
     const payload = {
       vendor: buildPublicVendorProfile(vendor),
       menuItems,
       tables: tables.map((t) => ({ id: t.id, number: t.number, label: t.label, zone: t.zone })),
+      reviews: publishedReviews.slice(0, 50).map(publicReviewPayload),
+      reviewSummary: {
+        average: publishedReviews.length ? Number((ratingSum / publishedReviews.length).toFixed(1)) : 0,
+        count: publishedReviews.length,
+      },
     };
     const json = setPublicCache(req.params.slug, payload);
     res.type('application/json').send(json);
@@ -2099,6 +2674,77 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ order, bill });
   });
 
+  // Direct customer feedback (no order required) — always lands as pending
+  app.post('/api/public/vendors/:slug/reviews', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({ error: 'This restaurant is currently unavailable.' });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      rating?: number;
+      message?: string;
+      phone?: string;
+      email?: string;
+    };
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    const rating = Number(body.rating);
+    const message = sanitizeReviewMessage(body.message, 1000);
+    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : '';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter your name.' });
+      return;
+    }
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Please select a rating between 1 and 5 stars.' });
+      return;
+    }
+    if (message.length < 4) {
+      res.status(400).json({ error: 'Please write a short review (min 4 characters).' });
+      return;
+    }
+
+    // Spam / duplicate guard: same identifier + same message within 15 minutes
+    const existing = await listReviews(vendor.id);
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    const norm = (s?: string) => (s || '').trim().toLowerCase();
+    const dup = existing.find(
+      (r) =>
+        Date.parse(r.createdAt) >= cutoff &&
+        norm(r.message) === norm(message) &&
+        (norm(r.customerPhone) === norm(phone) || norm(r.customerEmail) === norm(email) || norm(r.customerName) === norm(name))
+    );
+    if (dup) {
+      res.status(429).json({ error: 'A similar review was already submitted recently. Please try again later.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const review: Review = {
+      id: `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      vendorId: vendor.id,
+      customerName: name,
+      customerPhone: phone || undefined,
+      customerEmail: email || undefined,
+      rating,
+      message,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await addReview(review);
+    await broadcastReviewChange(review);
+    res.status(201).json({ review: publicReviewPayload(review), status: 'pending' });
+  });
+
   app.post('/api/public/orders/:orderId/rating', async (req, res) => {
     const order = await getOrderByIdGlobal(req.params.orderId);
     if (!order) {
@@ -2126,6 +2772,40 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Order not found' });
       return;
     }
+
+    // Mirror the rating into the Reviews & Feedback pipeline (pending approval)
+    const reviewMessage = sanitizeReviewMessage(body.review, 1000);
+    const existingReview = await findReviewByOrderId(order.vendorId, order.id);
+    const nowIso = new Date().toISOString();
+    if (existingReview) {
+      await updateReview(existingReview.id, (r) => ({
+        ...r,
+        rating,
+        message: reviewMessage || r.message,
+        updatedAt: nowIso,
+      }));
+    } else {
+      await addReview({
+        id: `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        vendorId: order.vendorId,
+        orderId: order.id,
+        customerName: order.customerName || 'Customer',
+        customerPhone: order.customerPhone,
+        customerEmail: order.customerEmail,
+        rating,
+        message: reviewMessage,
+        status: 'pending',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+    const ratingVendor = await getVendorById(order.vendorId);
+    invalidatePublicCache(ratingVendor?.slug);
+    broadcastEvent(
+      { type: 'review:updated', vendorId: order.vendorId, vendorSlug: ratingVendor?.slug, payload: { orderId: order.id } },
+      [`vendor:${order.vendorId}`, `public:${ratingVendor?.slug || ''}`].filter(Boolean)
+    );
+
     broadcastEvent(
       { type: 'order:updated', vendorId: order.vendorId, orderId: order.id, payload: updated },
       [`vendor:${order.vendorId}`, `order:${order.id}`]

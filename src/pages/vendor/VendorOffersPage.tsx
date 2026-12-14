@@ -7,7 +7,7 @@ import { OfferSettingsEditor } from '../../components/OfferSettingsEditor';
 import type { OfferPopupConfig, SpecialOffer, Vendor } from '../../shared/types';
 
 export default function VendorOffersPage() {
-  const { apiFetch, setVendorState } = useAuth();
+  const { apiFetch, setVendorState, can } = useAuth();
   const { vendor, reload } = useVendorWorkspace();
 
   const [specialOffers, setSpecialOffers] = useState<SpecialOffer[]>([]);
@@ -39,9 +39,11 @@ export default function VendorOffersPage() {
   }, [vendor]);
 
   if (!vendor) return null;
+  const canEditOffers = can('offers', 'edit');
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditOffers) return;
     setSaving(true);
     setSavedBanner(false);
     setError('');
@@ -86,6 +88,7 @@ export default function VendorOffersPage() {
               View Customer Storefront
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
+            {canEditOffers && (
             <button
               type="submit"
               disabled={saving}
@@ -95,6 +98,7 @@ export default function VendorOffersPage() {
               {savedBanner ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
               {saving ? 'Saving...' : savedBanner ? 'Saved!' : 'Save Offers & Popup'}
             </button>
+            )}
           </div>
         </div>
 
@@ -104,6 +108,12 @@ export default function VendorOffersPage() {
           </div>
         )}
 
+        {!canEditOffers && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
+            You have view-only access to Offers &amp; Campaigns. Ask your administrator for edit permission.
+          </div>
+        )}
+        <fieldset disabled={!canEditOffers} className="contents">
         <OfferSettingsEditor
           offers={specialOffers}
           popup={offerPopup}
@@ -113,6 +123,7 @@ export default function VendorOffersPage() {
           onChangeOffers={setSpecialOffers}
           onChangePopup={setOfferPopup}
         />
+        </fieldset>
       </form>
     </VendorLayout>
   );

@@ -45,7 +45,7 @@ function formatCancelInfo(order: Order): string | null {
 }
 
 export default function VendorOrdersPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, can } = useAuth();
   const { vendor, orders, tables, audioEnabled, setAudioEnabled, testSoundAlert } =
     useVendorWorkspace();
   const [tableFilter, setTableFilter] = useState<string>('all');
@@ -59,6 +59,8 @@ export default function VendorOrdersPage() {
 
   if (!vendor) return null;
   const cur = vendor.settings.currencySymbol;
+  const canUpdateStatus = can('orders', 'update_status');
+  const canDeleteOrder = can('orders', 'edit');
 
   const handleProgress = async (order: Order, nextStatus: OrderStatus) => {
     setUpdatingId(order.id);
@@ -320,7 +322,7 @@ export default function VendorOrdersPage() {
                       </span>
                     </div>
 
-                    {step && (
+                    {step && canUpdateStatus && (
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -344,7 +346,7 @@ export default function VendorOrdersPage() {
                       </div>
                     )}
 
-                    {!step && (
+                    {!step && canDeleteOrder && (
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(order)}
@@ -457,6 +459,7 @@ export default function VendorOrdersPage() {
                         <td className="py-3 px-4">
                           <div className="flex items-center justify-end gap-1.5">
                             {step ? (
+                              canUpdateStatus ? (
                               <>
                                 <button
                                   type="button"
@@ -478,7 +481,8 @@ export default function VendorOrdersPage() {
                                   </button>
                                 )}
                               </>
-                            ) : (
+                              ) : null
+                            ) : canDeleteOrder ? (
                               <button
                                 type="button"
                                 onClick={() => setDeleteTarget(order)}
@@ -487,7 +491,7 @@ export default function VendorOrdersPage() {
                                 <Trash2 className="w-3.5 h-3.5" />
                                 Delete
                               </button>
-                            )}
+                            ) : null}
                           </div>
                         </td>
                       </tr>

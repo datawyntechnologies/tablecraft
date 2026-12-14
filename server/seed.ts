@@ -11,11 +11,14 @@ import type {
   OfferPopupConfig,
   PaymentMethodsConfig,
   PlatformSettings,
+  Review,
   SeoConfig,
   SidebarModuleKey,
   SpecialOffer,
   SuperAdminAccount,
   Vendor,
+  VendorRole,
+  VendorUser,
 } from '../src/shared/types.js';
 import { hashPassword } from './auth.js';
 
@@ -31,6 +34,9 @@ export interface DatabaseState {
   notificationTemplates: NotificationTemplate[];
   notificationLogs: NotificationLog[];
   campaigns: Campaign[];
+  reviews: Review[];
+  vendorRoles: VendorRole[];
+  vendorUsers: VendorUser[];
 }
 
 export function allModulesEnabled(overrides: Partial<Record<SidebarModuleKey, boolean>> = {}): Record<SidebarModuleKey, boolean> {
@@ -43,7 +49,9 @@ export function allModulesEnabled(overrides: Partial<Record<SidebarModuleKey, bo
     crm: true,
     campaigns: true,
     offers: true,
+    reviews: true,
     analytics: true,
+    users: true,
     settings: true,
     ...overrides,
   };
@@ -147,6 +155,75 @@ export function defaultVendorOfferPopup(name: string, slug: string, heroUrl: str
   };
 }
 
+function rolePerms(modules: Partial<Record<string, string[]>>): VendorRole['permissions'] {
+  const out: VendorRole['permissions'] = {};
+  for (const [mod, actions] of Object.entries(modules)) {
+    out[mod as keyof VendorRole['permissions']] = actions;
+  }
+  return out;
+}
+
+// Default starter roles created lazily for every vendor (first Users & Roles visit).
+export function defaultVendorRoles(vendorId: string): VendorRole[] {
+  const now = new Date().toISOString();
+  const crud = ['view', 'create', 'edit', 'delete'];
+  const viewEdit = ['view', 'edit'];
+  const viewCreateEdit = ['view', 'create', 'edit'];
+  const ordersFull = ['view', 'create', 'edit', 'update_status'];
+  return [
+    {
+      id: `role-${vendorId}-manager`,
+      vendorId,
+      name: 'Manager',
+      isSystem: true,
+      permissions: rolePerms({
+        dashboard: ['view'],
+        orders: ordersFull,
+        menu: crud,
+        categories: crud,
+        tables_qr: crud,
+        pos: viewCreateEdit,
+        crm: crud,
+        reviews: ['view', 'approve', 'hide', 'reply'],
+        offers: crud,
+        analytics: ['view', 'export'],
+        settings: viewEdit,
+      }),
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `role-${vendorId}-cashier`,
+      vendorId,
+      name: 'Cashier',
+      isSystem: true,
+      permissions: rolePerms({
+        dashboard: ['view'],
+        orders: ['view', 'create', 'update_status'],
+        pos: viewCreateEdit,
+        crm: ['view', 'create', 'edit'],
+        reviews: ['view'],
+        analytics: ['view'],
+      }),
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `role-${vendorId}-kitchen`,
+      vendorId,
+      name: 'Kitchen Staff',
+      isSystem: true,
+      permissions: rolePerms({
+        dashboard: ['view'],
+        orders: ['view', 'update_status'],
+        menu: ['view'],
+      }),
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
 export function createInitialSeedState(): DatabaseState {
   const superAdmins: SuperAdminAccount[] = [
     {
@@ -167,6 +244,9 @@ export function createInitialSeedState(): DatabaseState {
   const notificationTemplates: NotificationTemplate[] = [];
   const notificationLogs: NotificationLog[] = [];
   const campaigns: Campaign[] = [];
+  const reviews: Review[] = [];
+  const vendorRoles: VendorRole[] = [];
+  const vendorUsers: VendorUser[] = [];
 
   return {
     platformSettings: defaultPlatformSettings(),
@@ -180,6 +260,9 @@ export function createInitialSeedState(): DatabaseState {
     notificationTemplates,
     notificationLogs,
     campaigns,
+    reviews,
+    vendorRoles,
+    vendorUsers,
   };
 }
 

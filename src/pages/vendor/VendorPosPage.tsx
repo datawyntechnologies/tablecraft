@@ -21,7 +21,7 @@ interface PosCartLine {
 }
 
 export default function VendorPosPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, can } = useAuth();
   const { vendor, tables, orders, bills, menuItems } = useVendorWorkspace();
 
   const [tab, setTab] = useState<'tables' | 'walkin' | 'pending' | 'bills'>('tables');
@@ -52,6 +52,8 @@ export default function VendorPosPage() {
 
   if (!vendor) return null;
   const cur = vendor.settings.currencySymbol;
+  const canPosCreate = can('pos', 'create');
+  const canPosEdit = can('pos', 'edit');
 
   const getUnpaidOrdersForTable = (tableId: string) =>
     orders.filter(
@@ -311,6 +313,7 @@ export default function VendorPosPage() {
                 {getUnpaidOrdersForTable(selectedTable.id).length === 0 ? (
                   <div className="py-6 text-center space-y-3">
                     <p className="text-sm text-slate-500">This table is currently vacant.</p>
+                    {canPosCreate && (
                     <button
                       type="button"
                       onClick={() => {
@@ -321,6 +324,7 @@ export default function VendorPosPage() {
                     >
                       Ring Up Order for {selectedTable.number}
                     </button>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -453,7 +457,7 @@ export default function VendorPosPage() {
 
                     <button
                       type="button"
-                      disabled={settling || selectedOrderIds.length === 0}
+                      disabled={settling || selectedOrderIds.length === 0 || !canPosEdit}
                       onClick={handleSettleTable}
                       className="w-full py-2.5 px-4 rounded-lg text-sm font-semibold text-white cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
                       style={{ backgroundColor: vendor.settings.primaryColor }}
@@ -488,7 +492,7 @@ export default function VendorPosPage() {
                   <button
                     key={dish.id}
                     type="button"
-                    disabled={!dish.available}
+                    disabled={!dish.available || !canPosCreate}
                     onClick={() => addPosItem(dish)}
                     className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-3 ${
                       dish.available
@@ -703,7 +707,7 @@ export default function VendorPosPage() {
                   <div className="grid grid-cols-2 gap-2 pt-2">
                     <button
                       type="button"
-                      disabled={settling}
+                      disabled={settling || !canPosCreate}
                       onClick={() => submitWalkinOrder(false)}
                       className="py-2.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 hover:bg-slate-50 cursor-pointer"
                     >
@@ -711,7 +715,7 @@ export default function VendorPosPage() {
                     </button>
                     <button
                       type="button"
-                      disabled={settling}
+                      disabled={settling || !canPosCreate}
                       onClick={() => submitWalkinOrder(true)}
                       className="py-2.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
                       style={{ backgroundColor: vendor.settings.primaryColor }}
@@ -800,7 +804,7 @@ export default function VendorPosPage() {
                       </div>
                       <button
                         type="button"
-                        disabled={settlingOrderId === ord.id}
+                        disabled={settlingOrderId === ord.id || !canPosEdit}
                         onClick={() => handleSettlePendingOrder(ord)}
                         className="ml-auto px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
                         style={{ backgroundColor: vendor.settings.primaryColor }}

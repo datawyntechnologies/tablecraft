@@ -11,7 +11,7 @@ import type { Customer } from '../../shared/types';
 const PAGE_SIZE = 25;
 
 export default function VendorCrmPage() {
-  const { apiFetch } = useAuth();
+  const { apiFetch, can } = useAuth();
   const { vendor, customers } = useVendorWorkspace();
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<'all' | 'VIP' | 'Repeat' | 'New'>('all');
@@ -52,6 +52,8 @@ export default function VendorCrmPage() {
 
   const waAdminOn = vendor.entitlements.whatsappAlerts;
   const emAdminOn = vendor.entitlements.emailAlerts;
+  const canSendPromo = can('offers', 'create');
+  const canDeleteCustomer = can('crm', 'delete');
 
   const openPromoModal = (c: Customer, preferred: 'whatsapp' | 'email') => {
     setPromoTarget(c);
@@ -201,9 +203,11 @@ export default function VendorCrmPage() {
                           <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
-                              disabled={!waAdminOn || !c.phone}
+                              disabled={!canSendPromo || !waAdminOn || !c.phone}
                               title={
-                                !waAdminOn
+                                !canSendPromo
+                                  ? 'No campaign permission'
+                                  : !waAdminOn
                                   ? 'Disabled by Admin (Contact Admin to Activate)'
                                   : !c.phone
                                     ? 'No phone number'
@@ -217,9 +221,11 @@ export default function VendorCrmPage() {
                             </button>
                             <button
                               type="button"
-                              disabled={!emAdminOn || !c.email}
+                              disabled={!canSendPromo || !emAdminOn || !c.email}
                               title={
-                                !emAdminOn
+                                !canSendPromo
+                                  ? 'No campaign permission'
+                                  : !emAdminOn
                                   ? 'Disabled by Admin (Contact Admin to Activate)'
                                   : !c.email
                                     ? 'No email address'
@@ -231,6 +237,7 @@ export default function VendorCrmPage() {
                               <Mail className="w-3.5 h-3.5" />
                               Email
                             </button>
+                            {canDeleteCustomer && (
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(c)}
@@ -239,6 +246,7 @@ export default function VendorCrmPage() {
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -343,7 +351,7 @@ export default function VendorCrmPage() {
                       <div className="pt-3 border-t border-slate-100 flex items-center gap-2">
                         <button
                           type="button"
-                          disabled={!waAdminOn || !c.phone}
+                          disabled={!canSendPromo || !waAdminOn || !c.phone}
                           onClick={() => openPromoModal(c, 'whatsapp')}
                           className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                         >
@@ -352,13 +360,14 @@ export default function VendorCrmPage() {
                         </button>
                         <button
                           type="button"
-                          disabled={!emAdminOn || !c.email}
+                          disabled={!canSendPromo || !emAdminOn || !c.email}
                           onClick={() => openPromoModal(c, 'email')}
                           className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                         >
                           <Mail className="w-3.5 h-3.5" />
                           Email
                         </button>
+                        {canDeleteCustomer && (
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(c)}
@@ -367,6 +376,7 @@ export default function VendorCrmPage() {
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
+                        )}
                       </div>
                     </article>
                   );

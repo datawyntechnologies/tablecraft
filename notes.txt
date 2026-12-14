@@ -5,10 +5,6 @@
 | **Pro/Enterprise** | ₹6,000–₹9,999 | + multi-outlet, priority support, custom domain, API access |
 
 
-
-3. when user clicks on settle and generate receipt button it will shows the popup. 
-
-1. in the POS Billing & Tables page under the Quick pos tab we listing products right? so list the products with image and availablity
-2. When user adding the data in quick pos POS Order Ticket and he clicks on sent to kot. and the customer was unpaid show that particular customer data. once he paid move that to setteled receipts
-
-In the website product card there was an badge like (Best Seller, Popular) so remove these all. so the vendor can able to update the badge name dynamically from the menu management section.
+1. Add and page in sidebar for check the customer reviews and feedback which was added by the cutomer form the website. and in that page add an action buttons (show on website, don't show on website). so when the vendor click on the button that show on website that reviews want to displayed in the website reviews page (in that particular vendor testimonials page). so this is my ideas and suggest me if is there any better ideas
+2. Add roles and permissions feature in vendor dashboard also. vendor can able to create user and assign roles and permisson to that user. and also can able to add username password to login. so using this credentials users can able to login
+3. And in the admin dashboard add the newly add pages which was added in the vendor dashboard that want to be added in the roles and permissions page.
