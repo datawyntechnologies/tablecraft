@@ -12,14 +12,22 @@ import type {
 import { dispatchVendorNotification } from './notifications.js';
 import { broadcastEvent } from './realtime.js';
 import { defaultOrderTypes, defaultPaymentMethods } from './seed.js';
+import { toPaise } from './money.js';
 import {
   addBill,
   addOrder,
+  ambientSession,
+  formatBillNumber,
+  formatOrderNumber,
   getTableByNumber,
   listMenuItems,
+  nextSequence,
+  stripUndefined,
   updateTable,
   upsertCustomerFromOrder,
+  withTransaction,
 } from './store.js';
+import { PaymentIntentModel, PaymentModel } from './models.js';
 
 const GATEWAY_HMAC_SECRET =
   process.env.PAYMENT_GATEWAY_SECRET && process.env.PAYMENT_GATEWAY_SECRET.trim().length >= 16
@@ -62,9 +70,9 @@ export interface ComputedOrderDraft {
 }
 
 interface StoredPaymentIntent {
-  id: string;
+  _id: string;
   vendorId: string;
-  vendorSlug: string;
+  vendorSlug?: string;
   provider: 'razorpay' | 'stripe' | 'built_in';
   paymentMethod: 'upi' | 'card';
   amountMinor: number;
@@ -74,19 +82,19 @@ interface StoredPaymentIntent {
   stripePaymentIntentId?: string;
   upiId?: string;
   status: 'pending' | 'processing' | 'consumed';
-  createdAt: number;
-  expiresAt: number;
+  createdAt: Date;
+  expiresAt: Date;
+  consumedAt?: Date;
 }
 
-const paymentIntents = new Map<string, StoredPaymentIntent>();
-
+// Payment intents are persisted in the `paymentIntents` collection so they
+// survive restarts and are visible to every serverless instance (the old
+// in-memory Map broke verification whenever a different instance handled it).
 function pruneExpiredIntents(): void {
-  const now = Date.now();
-  for (const [id, intent] of paymentIntents.entries()) {
-    if (intent.expiresAt < now || (intent.status === 'consumed' && now - intent.createdAt > INTENT_TTL_MS)) {
-      paymentIntents.delete(id);
-    }
-  }
+  // Fire-and-forget cleanup of intents expired >1h (TTL index removes the rest).
+  PaymentIntentModel.deleteMany({
+    expiresAt: { $lt: new Date(Date.now() - 3600_000) },
+  }).catch(() => {});
 }
 
 function resolveCurrencyCode(symbol: string): string {
@@ -446,8 +454,8 @@ export async function createGatewayIntent(
 
   const clientToken = signIntentToken(intentId, vendor.id, amountMinor);
 
-  paymentIntents.set(intentId, {
-    id: intentId,
+  await PaymentIntentModel.insertMany([stripUndefined({
+    _id: intentId,
     vendorId: vendor.id,
     vendorSlug: vendor.slug,
     provider,
@@ -459,9 +467,9 @@ export async function createGatewayIntent(
     stripePaymentIntentId,
     upiId,
     status: 'pending',
-    createdAt: now,
-    expiresAt,
-  });
+    createdAt: new Date(now),
+    expiresAt: new Date(expiresAt),
+  })]);
 
   return {
     intentId,
@@ -515,12 +523,12 @@ export async function verifyAndFinalizeGatewayPayment(
 ): Promise<{ order?: Order; bill?: Bill | null; error?: string; status?: number }> {
   pruneExpiredIntents();
 
-  const intent = paymentIntents.get(payload.intentId);
+  const intent = (await PaymentIntentModel.findById(payload.intentId).lean()) as StoredPaymentIntent | null;
   if (!intent || intent.vendorId !== vendor.id) {
     return { error: 'Payment session not found or expired. Please try again.', status: 404 };
   }
-  if (intent.expiresAt < Date.now()) {
-    paymentIntents.delete(intent.id);
+  if (intent.expiresAt.getTime() < Date.now()) {
+    await PaymentIntentModel.deleteOne({ _id: intent._id }).catch(() => {});
     return { error: 'Payment session expired. Please initiate a fresh payment.', status: 410 };
   }
   if (intent.status === 'consumed') {
@@ -529,11 +537,21 @@ export async function verifyAndFinalizeGatewayPayment(
   if (intent.status === 'processing') {
     return { error: 'Payment verification is already in progress.', status: 409 };
   }
-  if (!verifyIntentToken(intent.id, vendor.id, intent.amountMinor, payload.clientToken)) {
+  if (!verifyIntentToken(intent._id, vendor.id, intent.amountMinor, payload.clientToken)) {
     return { error: 'Invalid payment security token.', status: 403 };
   }
 
-  intent.status = 'processing';
+  // Atomic claim: only one verifier can move pending -> processing.
+  const claimed = await PaymentIntentModel.findOneAndUpdate(
+    { _id: intent._id, status: 'pending' },
+    { $set: { status: 'processing' } },
+    { new: true }
+  );
+  if (!claimed) {
+    return { error: 'Payment verification is already in progress.', status: 409 };
+  }
+  const revertIntent = () =>
+    PaymentIntentModel.updateOne({ _id: intent._id }, { $set: { status: 'pending' } }).catch(() => {});
 
   try {
     let paymentGateway = 'built_in';
@@ -543,14 +561,14 @@ export async function verifyAndFinalizeGatewayPayment(
     if (intent.provider === 'razorpay') {
       const rzp = getRazorpayCredentials();
       if (!rzp || !intent.razorpayOrderId) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Razorpay gateway is not configured on the server.', status: 500 };
       }
       const orderId = payload.razorpayOrderId?.trim() || '';
       const paymentId = payload.razorpayPaymentId?.trim() || '';
       const signature = payload.razorpaySignature?.trim() || '';
       if (orderId !== intent.razorpayOrderId || !paymentId || !signature) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Missing Razorpay payment confirmation details.', status: 400 };
       }
       const expectedSig = crypto
@@ -560,7 +578,7 @@ export async function verifyAndFinalizeGatewayPayment(
       const a = Buffer.from(signature, 'utf8');
       const b = Buffer.from(expectedSig, 'utf8');
       if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Payment signature verification failed.', status: 400 };
       }
       paymentGateway = 'razorpay';
@@ -568,12 +586,12 @@ export async function verifyAndFinalizeGatewayPayment(
     } else if (intent.provider === 'stripe') {
       const stripe = getStripeCredentials();
       if (!stripe || !intent.stripePaymentIntentId) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Stripe gateway is not configured on the server.', status: 500 };
       }
       const submittedPiId = payload.stripePaymentIntentId?.trim() || intent.stripePaymentIntentId;
       if (submittedPiId !== intent.stripePaymentIntentId) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Mismatched Stripe PaymentIntent.', status: 400 };
       }
       const res = await fetch(
@@ -583,7 +601,7 @@ export async function verifyAndFinalizeGatewayPayment(
         }
       );
       if (!res.ok) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Unable to verify payment with Stripe.', status: 502 };
       }
       const piData = (await res.json()) as {
@@ -593,7 +611,7 @@ export async function verifyAndFinalizeGatewayPayment(
         latest_charge?: { payment_method_details?: { card?: { last4?: string } } };
       };
       if (piData.status !== 'succeeded' || piData.amount_received < intent.amountMinor) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: `Stripe payment status is "${piData.status}", not succeeded.`, status: 402 };
       }
       paymentGateway = 'stripe';
@@ -602,7 +620,7 @@ export async function verifyAndFinalizeGatewayPayment(
     } else if (intent.paymentMethod === 'upi') {
       const payerVpa = payload.payerUpiId?.trim() || '';
       if (payerVpa && !/^[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}$/.test(payerVpa)) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Please enter a valid UPI ID (for example, name@okaxis).', status: 400 };
       }
       paymentGateway = 'tablecraft_upi';
@@ -615,19 +633,19 @@ export async function verifyAndFinalizeGatewayPayment(
       const cvv = (payload.cardCvv || '').trim();
 
       if (holder.length < 2) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Please enter the cardholder name.', status: 400 };
       }
       if (!luhnCheck(rawDigits)) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Invalid card number. Please check the digits and try again.', status: 400 };
       }
       if (!isValidExpiry(expiry)) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Card expiry date is invalid or has already passed.', status: 400 };
       }
       if (!/^\d{3,4}$/.test(cvv)) {
-        intent.status = 'pending';
+        await revertIntent();
         return { error: 'Please enter a valid 3 or 4 digit CVV.', status: 400 };
       }
 
@@ -635,8 +653,6 @@ export async function verifyAndFinalizeGatewayPayment(
       paymentGateway = 'tablecraft_card';
       paymentTransactionId = `TXN-CARD-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     }
-
-    intent.status = 'consumed';
 
     const finalized = await finalizePublicOrder({
       vendor,
@@ -646,11 +662,12 @@ export async function verifyAndFinalizeGatewayPayment(
       paymentTransactionId,
       paymentLast4,
       paymentVerifiedAt: new Date().toISOString(),
+      intentId: intent._id,
     });
 
     return { order: finalized.order, bill: finalized.bill };
   } catch (err) {
-    intent.status = 'pending';
+    await revertIntent();
     throw err;
   }
 }
@@ -663,97 +680,150 @@ export async function finalizePublicOrder(params: {
   paymentTransactionId?: string;
   paymentLast4?: string;
   paymentVerifiedAt?: string;
+  intentId?: string;
 }): Promise<{ order: Order; bill: Bill | null }> {
-  const { vendor, draft, paymentStatus, paymentGateway, paymentTransactionId, paymentLast4, paymentVerifiedAt } =
+  const { vendor, draft, paymentStatus, paymentGateway, paymentTransactionId, paymentLast4, paymentVerifiedAt, intentId } =
     params;
 
   const now = new Date().toISOString();
-  const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+  const year = new Date().getFullYear();
 
-  const order: Order = {
-    id: orderId,
-    vendorId: vendor.id,
-    orderNumber: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
-    source: 'qr',
-    orderType: draft.orderType,
-    tableId: draft.tableId,
-    tableNumber: draft.tableNumber,
-    deliveryAddress: draft.deliveryAddress,
-    deliveryFee: draft.deliveryFee,
-    customerName: draft.customerName,
-    customerPhone: draft.customerPhone,
-    customerEmail: draft.customerEmail,
-    items: draft.items,
-    subtotal: draft.subtotal,
-    taxPercentage: draft.taxPercentage,
-    taxAmount: draft.taxAmount,
-    discountAmount: draft.discountAmount,
-    promoCode: draft.appliedPromoCode,
-    total: draft.total,
-    status: 'placed',
-    paymentStatus,
-    paymentMode: draft.paymentMethod,
-    paymentGateway,
-    paymentTransactionId,
-    paymentLast4,
-    paymentVerifiedAt,
-    createdAt: now,
-    updatedAt: now,
-  };
+  // ---- Atomic write phase: order + optional bill + payment + table + customer ----
+  const { order, createdBill, customer, updatedTable } = await withTransaction(async () => {
+    const orderSeq = await nextSequence(vendor.id, 'order');
+    const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
 
-  let createdBill: Bill | null = null;
-  if (paymentStatus === 'paid') {
-    createdBill = {
-      id: `bill-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+    const order: Order = {
+      id: orderId,
       vendorId: vendor.id,
-      billNumber: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      orderNumber: formatOrderNumber(year, orderSeq),
+      source: 'qr',
       orderType: draft.orderType,
-      tableId: order.tableId,
-      tableNumber: order.tableNumber,
-      deliveryAddress: order.deliveryAddress,
+      tableId: draft.tableId,
+      tableNumber: draft.tableNumber,
+      deliveryAddress: draft.deliveryAddress,
       deliveryFee: draft.deliveryFee,
-      orderIds: [order.id],
-      customerName: order.customerName,
-      customerPhone: order.customerPhone,
-      customerEmail: order.customerEmail,
-      items: order.items,
-      subtotal: order.subtotal,
+      customerName: draft.customerName,
+      customerPhone: draft.customerPhone,
+      customerEmail: draft.customerEmail,
+      items: draft.items,
+      subtotal: draft.subtotal,
+      taxPercentage: draft.taxPercentage,
+      taxAmount: draft.taxAmount,
       discountAmount: draft.discountAmount,
-      taxPercentage: order.taxPercentage,
-      taxAmount: order.taxAmount,
-      total: order.total,
+      promoCode: draft.appliedPromoCode,
+      total: draft.total,
+      status: 'placed',
+      paymentStatus,
       paymentMode: draft.paymentMethod,
       paymentGateway,
       paymentTransactionId,
       paymentLast4,
-      vendorSnapshot: {
-        restaurantName: vendor.settings.restaurantName,
-        address: vendor.settings.address,
-        gstin: vendor.settings.gstin,
-        phone: vendor.settings.phone,
-        currencySymbol: vendor.settings.currencySymbol,
-      },
+      paymentVerifiedAt,
       createdAt: now,
+      updatedAt: now,
     };
-    order.billId = createdBill.id;
-    await addBill(createdBill);
-  }
 
-  await addOrder(order);
+    let createdBill: Bill | null = null;
+    if (paymentStatus === 'paid') {
+      const billSeq = await nextSequence(vendor.id, 'bill');
+      createdBill = {
+        id: `bill-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+        vendorId: vendor.id,
+        billNumber: formatBillNumber(year, billSeq),
+        orderType: draft.orderType,
+        tableId: order.tableId,
+        tableNumber: order.tableNumber,
+        deliveryAddress: order.deliveryAddress,
+        deliveryFee: draft.deliveryFee,
+        orderIds: [order.id],
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        customerEmail: order.customerEmail,
+        items: order.items,
+        subtotal: order.subtotal,
+        discountAmount: draft.discountAmount,
+        taxPercentage: order.taxPercentage,
+        taxAmount: order.taxAmount,
+        total: order.total,
+        paymentMode: draft.paymentMethod,
+        paymentGateway,
+        paymentTransactionId,
+        paymentLast4,
+        vendorSnapshot: {
+          restaurantName: vendor.settings.restaurantName,
+          address: vendor.settings.address,
+          gstin: vendor.settings.gstin,
+          phone: vendor.settings.phone,
+          currencySymbol: vendor.settings.currencySymbol,
+        },
+        createdAt: now,
+      };
+      order.billId = createdBill.id;
+      await addBill(createdBill);
 
-  if (draft.tableId && draft.orderType === 'dine_in') {
-    const updatedTable = await updateTable(vendor.id, draft.tableId, (t) => ({
-      ...t,
-      status: 'occupied',
-      activeOrderIds: [...t.activeOrderIds, order.id],
-    }));
-    if (updatedTable) {
-      broadcastEvent({ type: 'table:updated', vendorId: vendor.id, payload: updatedTable }, [`vendor:${vendor.id}`]);
+      // One payment document per successful tender (integer paise authoritative).
+      const amountPaise = toPaise(order.total);
+      if (amountPaise !== null && amountPaise > 0) {
+        await PaymentModel.insertMany([
+          stripUndefined({
+            _id: `pay-${createdBill.id}`,
+            vendorId: vendor.id,
+            billId: createdBill.id,
+            orderId: order.id,
+            method: draft.paymentMethod,
+            amountPaise,
+            amount: order.total,
+            currency: draft.currencyCode === 'INR' ? 'INR' : draft.currencyCode,
+            status: 'settled',
+            transactionId: paymentTransactionId || undefined,
+            gateway: paymentGateway,
+            last4: paymentLast4,
+            idempotencyKey: `order-${order.id}`,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        ], { session: ambientSession() });
+      }
     }
-  }
 
-  const customer = await upsertCustomerFromOrder(order);
+    await addOrder(order);
+
+    let updatedTable: Awaited<ReturnType<typeof updateTable>> = null;
+    if (draft.tableId && draft.orderType === 'dine_in') {
+      updatedTable = await updateTable(vendor.id, draft.tableId, (t) => ({
+        ...t,
+        status: 'occupied',
+        activeOrderIds: [...t.activeOrderIds, order.id],
+      }));
+    }
+
+    const customer = await upsertCustomerFromOrder(order);
+
+    // Mark the payment intent consumed atomically with the order writes.
+    if (intentId) {
+      await PaymentIntentModel.updateOne(
+        { _id: intentId },
+        { $set: { status: 'consumed', consumedAt: new Date() } },
+        { session: ambientSession() }
+      );
+    }
+
+    return { order, createdBill, customer, updatedTable };
+  });
+
+  // ---- Post-commit: realtime events + notifications (never inside tx) ----
+  if (updatedTable) {
+    broadcastEvent({ type: 'table:updated', vendorId: vendor.id, payload: updatedTable }, [`vendor:${vendor.id}`]);
+  }
   broadcastEvent({ type: 'crm:updated', vendorId: vendor.id, payload: customer }, [`vendor:${vendor.id}`]);
+  broadcastEvent(
+    { type: 'order:created', vendorId: vendor.id, orderId: order.id, payload: order },
+    [`vendor:${vendor.id}`]
+  );
+  if (createdBill) {
+    broadcastEvent({ type: 'bill:created', vendorId: vendor.id, payload: createdBill }, [`vendor:${vendor.id}`]);
+  }
 
   const vars = {
     customerName: order.customerName,
@@ -787,13 +857,63 @@ export async function finalizePublicOrder(params: {
     });
   }
 
-  broadcastEvent(
-    { type: 'order:created', vendorId: vendor.id, orderId: order.id, payload: order },
-    [`vendor:${vendor.id}`]
-  );
-  if (createdBill) {
-    broadcastEvent({ type: 'bill:created', vendorId: vendor.id, payload: createdBill }, [`vendor:${vendor.id}`]);
+  return { order, bill: createdBill };
+}
+
+/**
+ * Records payment documents for a settled bill — one document per tender.
+ * Split bills produce one payment per non-zero tender (cash/upi/card);
+ * other modes produce a single payment for the bill total.
+ * Integer paise is authoritative; `amount` mirrors rupees for the API.
+ * Idempotent via unique {vendorId, idempotencyKey}; joins ambient tx session.
+ */
+export async function recordBillSettlementPayments(params: {
+  vendorId: string;
+  billId: string;
+  orderId?: string;
+  paymentMode: 'cash' | 'upi' | 'card' | 'split';
+  splitDetails?: { cash: number; upi: number; card: number };
+  total: number;
+  createdAt: string;
+}): Promise<void> {
+  const { vendorId, billId, orderId, paymentMode, splitDetails, total, createdAt } = params;
+  const session = ambientSession();
+
+  const tenders: { method: string; amount: number; key: string }[] = [];
+  if (paymentMode === 'split' && splitDetails) {
+    for (const m of ['cash', 'upi', 'card'] as const) {
+      const amt = Number(splitDetails[m]) || 0;
+      if (amt > 0) tenders.push({ method: m, amount: amt, key: `${billId}-${m}` });
+    }
+  }
+  if (tenders.length === 0) {
+    tenders.push({ method: paymentMode === 'split' ? 'cash' : paymentMode, amount: total, key: billId });
   }
 
-  return { order, bill: createdBill };
+  for (const t of tenders) {
+    const amountPaise = toPaise(t.amount);
+    if (amountPaise === null || amountPaise <= 0) continue;
+    try {
+      await PaymentModel.insertMany([
+        stripUndefined({
+          _id: `pay-${t.key}`,
+          vendorId,
+          billId,
+          orderId,
+          method: t.method,
+          splitDetails: paymentMode === 'split' ? splitDetails : undefined,
+          amountPaise,
+          amount: t.amount,
+          currency: 'INR',
+          status: 'settled',
+          idempotencyKey: `bill-${t.key}`,
+          createdAt,
+          updatedAt: createdAt,
+        }),
+      ], { session });
+    } catch (err) {
+      // Duplicate idempotency key => payment already recorded; safe to ignore.
+      if ((err as { code?: number }).code !== 11000) throw err;
+    }
+  }
 }

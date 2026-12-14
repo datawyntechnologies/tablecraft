@@ -225,15 +225,23 @@ export function defaultVendorRoles(vendorId: string): VendorRole[] {
 }
 
 export function createInitialSeedState(): DatabaseState {
-  const superAdmins: SuperAdminAccount[] = [
-    {
+  // No credentials are embedded in source. A platform admin is only seeded
+  // when SUPER_ADMIN_* env vars are present at first boot; otherwise the
+  // array stays empty and scripts/provisionSuperAdmin.js is used instead.
+  const superAdmins: SuperAdminAccount[] = [];
+  const adminEmail = process.env.SUPER_ADMIN_EMAIL?.trim();
+  const adminUsername = process.env.SUPER_ADMIN_USERNAME?.trim();
+  const adminPassword = process.env.SUPER_ADMIN_PASSWORD;
+  const adminName = process.env.SUPER_ADMIN_NAME?.trim();
+  if (adminEmail && adminUsername && adminPassword && adminName) {
+    superAdmins.push({
       id: 'admin-1',
-      email: 'dw@tablecraft.com',
-      username: 'superadmin',
-      name: 'Datawyn Technologies (Platform Owner)',
-      passwordHash: hashPassword('Dw@1328'),
-    },
-  ];
+      email: adminEmail,
+      username: adminUsername,
+      name: adminName,
+      passwordHash: hashPassword(adminPassword),
+    });
+  }
 
   const vendors: Vendor[] = [];
   const tables: DiningTable[] = [];

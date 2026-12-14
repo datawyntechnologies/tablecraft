@@ -11,3 +11,6 @@ coverage/
 
 .vercel
 .env*
+
+# Local DB backups (contain production data — never commit)
+backups/

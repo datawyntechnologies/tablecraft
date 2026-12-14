@@ -21,6 +21,7 @@ import {
   createGatewayIntent,
   finalizePublicOrder,
   getPublicPaymentCapabilities,
+  recordBillSettlementPayments,
   verifyAndFinalizeGatewayPayment,
   type PublicOrderRequestBody,
   type VerifyGatewayPayload,
@@ -57,7 +58,11 @@ import {
   findReviewByOrderId,
   findSuperAdminByCredential,
   findVendorByCredential,
+  findVendorOwnerCredential,
   findVendorUserByCredential,
+  ambientSession,
+  formatBillNumber,
+  formatOrderNumber,
   getOrderById,
   getOrderByIdGlobal,
   getPlatformAnalytics,
@@ -86,6 +91,8 @@ import {
   listVendorRoles,
   listVendorUsers,
   listVendors,
+  nextSequence,
+  PaymentModel,
   permissionsWithinScope,
   sanitizeVendor,
   sanitizeVendorUser,
@@ -103,6 +110,7 @@ import {
   updateVendorRole,
   updateVendorUser,
   upsertCustomerFromOrder,
+  withTransaction,
 } from './server/store.js';
 import type {
   AuthSessionUser,
@@ -454,27 +462,30 @@ function configureApp(app: express.Express): void {
       return;
     }
 
-    // 1) Primary vendor (owner) account
-    const vendor = await findVendorByCredential(identifier);
-    if (vendor && vendor.passwordHash && verifyPassword(password, vendor.passwordHash)) {
-      if (vendor.status === 'suspended') {
+    // 1) Primary vendor (owner) account — credentials live in `users`.
+    const ownerCred = await findVendorOwnerCredential(identifier);
+    if (ownerCred && verifyPassword(password, ownerCred.passwordHash)) {
+      const vendor = await getVendorById(ownerCred.vendorId);
+      if (vendor && vendor.status !== 'suspended' && ownerCred.active) {
+        const user: AuthSessionUser = {
+          role: 'vendor',
+          userId: vendor.id,
+          email: vendor.loginEmail,
+          username: vendor.loginUsername,
+          name: vendor.settings.restaurantName,
+          vendorId: vendor.id,
+          vendorSlug: vendor.slug,
+        };
+        const token = signSessionToken(user);
+        res.json({ token, user, vendor: sanitizeVendor(vendor) });
+        return;
+      }
+      if (vendor?.status === 'suspended' || !ownerCred.active) {
         res.status(403).json({
           error: 'This restaurant account is currently suspended. Please contact platform support.',
         });
         return;
       }
-      const user: AuthSessionUser = {
-        role: 'vendor',
-        userId: vendor.id,
-        email: vendor.loginEmail,
-        username: vendor.loginUsername,
-        name: vendor.settings.restaurantName,
-        vendorId: vendor.id,
-        vendorSlug: vendor.slug,
-      };
-      const token = signSessionToken(user);
-      res.json({ token, user, vendor: sanitizeVendor(vendor) });
-      return;
     }
 
     // 2) Staff user account created inside the vendor dashboard
@@ -1027,14 +1038,28 @@ function configureApp(app: express.Express): void {
     const can = (m: PermissionModuleKey, a: string) =>
       perms === 'owner' || (perms[m] || []).includes(a);
 
+    // Optional pagination — defaults preserve the legacy response contract.
+    const q = req.query as Record<string, string | undefined>;
+    const intParam = (v: string | undefined, dflt: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), max) : dflt;
+    };
+    const ordersLimit = intParam(q.ordersLimit, 250, 1000);
+    const billsLimit = intParam(q.billsLimit, 250, 1000);
+    const logsLimit = intParam(q.logsLimit, 200, 1000);
+    const ordersBefore = q.ordersBefore;
+    const billsBefore = q.billsBefore;
+    const logsFrom = q.logsFrom;
+    const logsTo = q.logsTo;
+
     const [tables, menuItems, orders, bills, customers, templates, logs, campaigns] = await Promise.all([
       can('tables_qr', 'view') || can('pos', 'view') || can('orders', 'view') ? listTables(vendorId) : Promise.resolve([]),
       can('menu', 'view') ? listMenuItems(vendorId) : Promise.resolve([]),
-      can('orders', 'view') ? listOrders(vendorId) : Promise.resolve([]),
-      can('pos', 'view') ? listBills(vendorId) : Promise.resolve([]),
+      can('orders', 'view') ? listOrders(vendorId, ordersLimit, ordersBefore) : Promise.resolve([]),
+      can('pos', 'view') ? listBills(vendorId, billsLimit, billsBefore) : Promise.resolve([]),
       can('crm', 'view') ? listCustomers(vendorId) : Promise.resolve([]),
       can('offers', 'view') ? listNotificationTemplates(vendorId) : Promise.resolve([]),
-      can('offers', 'view') ? listNotificationLogs(vendorId) : Promise.resolve([]),
+      can('offers', 'view') ? listNotificationLogs(vendorId, logsLimit, logsFrom, logsTo) : Promise.resolve([]),
       can('offers', 'view') ? listCampaigns(vendorId) : Promise.resolve([]),
     ]);
 
@@ -1550,35 +1575,41 @@ function configureApp(app: express.Express): void {
       return;
     }
 
-    const updated = await updateOrder(vendorId, req.params.orderId, (o) => ({
-      ...o,
-      status,
-      cancelledBy: status === 'cancelled' ? 'vendor' : o.cancelledBy,
-      updatedAt: new Date().toISOString(),
-    }));
+    // Atomic write phase: order status + table occupancy recompute.
+    const { updated, updatedTable } = await withTransaction(async () => {
+      const updated = await updateOrder(vendorId, req.params.orderId, (o) => ({
+        ...o,
+        status,
+        cancelledBy: status === 'cancelled' ? 'vendor' : o.cancelledBy,
+        updatedAt: new Date().toISOString(),
+      }));
+      if (!updated) return { updated: null, updatedTable: null };
+
+      // If cancelled or completed & paid, check if table can be freed
+      let updatedTable: DiningTable | null = null;
+      if (updated.tableId && (status === 'cancelled' || (status === 'completed' && updated.paymentStatus === 'paid'))) {
+        const vendorOrders = await listOrders(vendorId);
+        const stillOpen = vendorOrders.filter(
+          (o) =>
+            o.tableId === updated.tableId &&
+            o.id !== updated.id &&
+            o.status !== 'cancelled' &&
+            o.paymentStatus !== 'paid'
+        );
+        updatedTable = await updateTable(vendorId, updated.tableId, (t) => ({
+          ...t,
+          status: stillOpen.length > 0 ? 'occupied' : 'vacant',
+          activeOrderIds: stillOpen.map((o) => o.id),
+        }));
+      }
+      return { updated, updatedTable };
+    });
     if (!updated) {
       res.status(404).json({ error: 'Order not found' });
       return;
     }
-
-    // If cancelled or completed & paid, check if table can be freed
-    if (updated.tableId && (status === 'cancelled' || (status === 'completed' && updated.paymentStatus === 'paid'))) {
-      const vendorOrders = await listOrders(vendorId);
-      const stillOpen = vendorOrders.filter(
-        (o) =>
-          o.tableId === updated.tableId &&
-          o.id !== updated.id &&
-          o.status !== 'cancelled' &&
-          o.paymentStatus !== 'paid'
-      );
-      const updatedTable = await updateTable(vendorId, updated.tableId, (t) => ({
-        ...t,
-        status: stillOpen.length > 0 ? 'occupied' : 'vacant',
-        activeOrderIds: stillOpen.map((o) => o.id),
-      }));
-      if (updatedTable) {
-        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
-      }
+    if (updatedTable) {
+      broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
     }
 
     const vendor = (await getVendorById(vendorId))!;
@@ -1722,99 +1753,118 @@ function configureApp(app: express.Express): void {
           : otConfig.deliveryFee
         : 0;
     const total = Number((taxable + taxAmount + deliveryFee).toFixed(2));
-    const now = new Date().toISOString();
-    const orderNum = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
-    const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-
     const settle = Boolean(body.settleImmediately);
-    const order: Order = {
-      id: orderId,
-      vendorId,
-      orderNumber: orderNum,
-      source: table ? 'pos_table' : 'pos_walkin',
-      orderType,
-      tableId: table?.id,
-      tableNumber:
-        orderType === 'dine_in'
-          ? table?.number || 'Dine-In'
-          : orderType === 'delivery'
-            ? 'Delivery'
-            : 'Takeaway',
-      deliveryAddress: orderType === 'delivery' ? body.deliveryAddress?.trim() : undefined,
-      deliveryFee,
-      customerName:
-        body.customerName?.trim() ||
-        (table
-          ? `Table ${table.number} Guest`
-          : orderType === 'delivery'
-            ? 'Delivery Guest'
-            : 'Takeaway Guest'),
-      customerPhone: body.customerPhone?.trim() || undefined,
-      customerEmail: body.customerEmail?.trim() || undefined,
-      items: resolvedItems,
-      subtotal,
-      taxPercentage,
-      taxAmount,
-      discountAmount,
-      total,
-      status: settle ? 'completed' : 'preparing',
-      paymentStatus: settle ? 'paid' : 'unpaid',
-      paymentMode: settle ? body.paymentMode || 'cash' : undefined,
-      splitDetails: settle && body.paymentMode === 'split' ? body.splitDetails : undefined,
-      createdAt: now,
-      updatedAt: now,
-    };
 
-    let createdBill: Bill | null = null;
-    if (settle) {
-      createdBill = {
-        id: `bill-${Date.now().toString(36)}`,
+    // Atomic write phase: order + optional bill + payments + table + customer.
+    const { order, createdBill, customer, updatedTable } = await withTransaction(async () => {
+      const now = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const orderNum = formatOrderNumber(year, await nextSequence(vendorId, 'order'));
+      const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+      const order: Order = {
+        id: orderId,
         vendorId,
-        billNumber: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-        orderType: order.orderType,
+        orderNumber: orderNum,
+        source: table ? 'pos_table' : 'pos_walkin',
+        orderType,
         tableId: table?.id,
-        tableNumber: order.tableNumber,
-        deliveryAddress: order.deliveryAddress,
-        deliveryFee: order.deliveryFee,
-        orderIds: [order.id],
-        customerName: order.customerName,
-        customerPhone: order.customerPhone,
-        customerEmail: order.customerEmail,
-        items: order.items,
-        subtotal: order.subtotal,
-        discountAmount: order.discountAmount,
-        taxPercentage: order.taxPercentage,
-        taxAmount: order.taxAmount,
-        total: order.total,
-        paymentMode: body.paymentMode || 'cash',
-        splitDetails: body.paymentMode === 'split' ? body.splitDetails : undefined,
-        vendorSnapshot: {
-          restaurantName: vendor.settings.restaurantName,
-          address: vendor.settings.address,
-          gstin: vendor.settings.gstin,
-          phone: vendor.settings.phone,
-          currencySymbol: vendor.settings.currencySymbol,
-        },
+        tableNumber:
+          orderType === 'dine_in'
+            ? table?.number || 'Dine-In'
+            : orderType === 'delivery'
+              ? 'Delivery'
+              : 'Takeaway',
+        deliveryAddress: orderType === 'delivery' ? body.deliveryAddress?.trim() : undefined,
+        deliveryFee,
+        customerName:
+          body.customerName?.trim() ||
+          (table
+            ? `Table ${table.number} Guest`
+            : orderType === 'delivery'
+              ? 'Delivery Guest'
+              : 'Takeaway Guest'),
+        customerPhone: body.customerPhone?.trim() || undefined,
+        customerEmail: body.customerEmail?.trim() || undefined,
+        items: resolvedItems,
+        subtotal,
+        taxPercentage,
+        taxAmount,
+        discountAmount,
+        total,
+        status: settle ? 'completed' : 'preparing',
+        paymentStatus: settle ? 'paid' : 'unpaid',
+        paymentMode: settle ? body.paymentMode || 'cash' : undefined,
+        splitDetails: settle && body.paymentMode === 'split' ? body.splitDetails : undefined,
         createdAt: now,
+        updatedAt: now,
       };
-      order.billId = createdBill.id;
-      await addBill(createdBill);
-    }
 
-    await addOrder(order);
-
-    if (table && !settle) {
-      const updatedTable = await updateTable(vendorId, table.id, (t) => ({
-        ...t,
-        status: 'occupied',
-        activeOrderIds: [...t.activeOrderIds, order.id],
-      }));
-      if (updatedTable) {
-        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      let createdBill: Bill | null = null;
+      if (settle) {
+        const billNumber = formatBillNumber(year, await nextSequence(vendorId, 'bill'));
+        createdBill = {
+          id: `bill-${Date.now().toString(36)}`,
+          vendorId,
+          billNumber,
+          orderType: order.orderType,
+          tableId: table?.id,
+          tableNumber: order.tableNumber,
+          deliveryAddress: order.deliveryAddress,
+          deliveryFee: order.deliveryFee,
+          orderIds: [order.id],
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          customerEmail: order.customerEmail,
+          items: order.items,
+          subtotal: order.subtotal,
+          discountAmount: order.discountAmount,
+          taxPercentage: order.taxPercentage,
+          taxAmount: order.taxAmount,
+          total: order.total,
+          paymentMode: body.paymentMode || 'cash',
+          splitDetails: body.paymentMode === 'split' ? body.splitDetails : undefined,
+          vendorSnapshot: {
+            restaurantName: vendor.settings.restaurantName,
+            address: vendor.settings.address,
+            gstin: vendor.settings.gstin,
+            phone: vendor.settings.phone,
+            currencySymbol: vendor.settings.currencySymbol,
+          },
+          createdAt: now,
+        };
+        order.billId = createdBill.id;
+        await addBill(createdBill);
+        await recordBillSettlementPayments({
+          vendorId,
+          billId: createdBill.id,
+          orderId: order.id,
+          paymentMode: createdBill.paymentMode,
+          splitDetails: createdBill.splitDetails as { cash: number; upi: number; card: number } | undefined,
+          total: createdBill.total,
+          createdAt: now,
+        });
       }
-    }
 
-    const customer = await upsertCustomerFromOrder(order);
+      await addOrder(order);
+
+      let updatedTable: DiningTable | null = null;
+      if (table && !settle) {
+        updatedTable = await updateTable(vendorId, table.id, (t) => ({
+          ...t,
+          status: 'occupied',
+          activeOrderIds: [...t.activeOrderIds, order.id],
+        }));
+      }
+
+      const customer = await upsertCustomerFromOrder(order);
+      return { order, createdBill, customer, updatedTable };
+    });
+
+    // ---- Post-commit: realtime events ----
+    if (updatedTable) {
+      broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+    }
     broadcastEvent({ type: 'crm:updated', vendorId, payload: customer }, [`vendor:${vendorId}`]);
     broadcastEvent({ type: 'order:created', vendorId, payload: order }, [`vendor:${vendorId}`]);
     if (createdBill) {
@@ -1857,76 +1907,101 @@ function configureApp(app: express.Express): void {
     const taxPercentage = vendor.settings.taxPercentage;
     const taxAmount = Number(((taxable * taxPercentage) / 100).toFixed(2));
     const total = Number((taxable + taxAmount + deliveryFee).toFixed(2));
-    const now = new Date().toISOString();
     const primaryOrder = targetOrders[0];
 
-    const bill: Bill = {
-      id: `bill-${Date.now().toString(36)}`,
-      vendorId,
-      billNumber: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      orderType: primaryOrder.orderType,
-      tableId: tableId || primaryOrder.tableId,
-      tableNumber: primaryOrder.tableNumber,
-      deliveryAddress: primaryOrder.deliveryAddress,
-      deliveryFee,
-      orderIds: targetOrders.map((o) => o.id),
-      customerName: primaryOrder.customerName,
-      customerPhone: primaryOrder.customerPhone,
-      customerEmail: primaryOrder.customerEmail,
-      items: mergedItems,
-      subtotal,
-      discountAmount: discount,
-      taxPercentage,
-      taxAmount,
-      total,
-      paymentMode: paymentMode || 'upi',
-      splitDetails: paymentMode === 'split' ? splitDetails : undefined,
-      vendorSnapshot: {
-        restaurantName: vendor.settings.restaurantName,
-        address: vendor.settings.address,
-        gstin: vendor.settings.gstin,
-        phone: vendor.settings.phone,
-        currencySymbol: vendor.settings.currencySymbol,
-      },
-      createdAt: now,
-    };
+    // Atomic write phase: bill + payments + order updates + table recompute.
+    const { bill, updatedOrders, updatedTable } = await withTransaction(async () => {
+      const now = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const billNumber = formatBillNumber(year, await nextSequence(vendorId, 'bill'));
 
-    await addBill(bill);
+      const bill: Bill = {
+        id: `bill-${Date.now().toString(36)}`,
+        vendorId,
+        billNumber,
+        orderType: primaryOrder.orderType,
+        tableId: tableId || primaryOrder.tableId,
+        tableNumber: primaryOrder.tableNumber,
+        deliveryAddress: primaryOrder.deliveryAddress,
+        deliveryFee,
+        orderIds: targetOrders.map((o) => o.id),
+        customerName: primaryOrder.customerName,
+        customerPhone: primaryOrder.customerPhone,
+        customerEmail: primaryOrder.customerEmail,
+        items: mergedItems,
+        subtotal,
+        discountAmount: discount,
+        taxPercentage,
+        taxAmount,
+        total,
+        paymentMode: paymentMode || 'upi',
+        splitDetails: paymentMode === 'split' ? splitDetails : undefined,
+        vendorSnapshot: {
+          restaurantName: vendor.settings.restaurantName,
+          address: vendor.settings.address,
+          gstin: vendor.settings.gstin,
+          phone: vendor.settings.phone,
+          currencySymbol: vendor.settings.currencySymbol,
+        },
+        createdAt: now,
+      };
 
-    for (const ord of targetOrders) {
-      const updatedOrder = await updateOrder(vendorId, ord.id, (o) => ({
-        ...o,
-        status: 'completed',
-        paymentStatus: 'paid',
-        paymentMode: bill.paymentMode,
-        splitDetails: bill.splitDetails,
+      await addBill(bill);
+      await recordBillSettlementPayments({
+        vendorId,
         billId: bill.id,
-        updatedAt: now,
-      }));
-      if (updatedOrder) {
-        broadcastEvent(
-          { type: 'order:updated', vendorId, orderId: updatedOrder.id, payload: updatedOrder },
-          [`vendor:${vendorId}`, `order:${updatedOrder.id}`]
-        );
-      }
-    }
+        paymentMode: bill.paymentMode,
+        splitDetails: bill.splitDetails as { cash: number; upi: number; card: number } | undefined,
+        total: bill.total,
+        createdAt: now,
+      });
 
-    const resolvedTableId = tableId || primaryOrder.tableId;
-    if (resolvedTableId) {
-      const remaining = (await listOrders(vendorId)).filter(
-        (o) =>
-          o.tableId === resolvedTableId &&
-          o.paymentStatus !== 'paid' &&
-          o.status !== 'cancelled'
-      );
-      const updatedTable = await updateTable(vendorId, resolvedTableId, (t) => ({
-        ...t,
-        status: remaining.length > 0 ? 'occupied' : 'vacant',
-        activeOrderIds: remaining.map((o) => o.id),
-      }));
-      if (updatedTable) {
-        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      const updatedOrders: Order[] = [];
+      for (const ord of targetOrders) {
+        const updatedOrder = await updateOrder(vendorId, ord.id, (o) => ({
+          ...o,
+          status: 'completed',
+          paymentStatus: 'paid',
+          paymentMode: bill.paymentMode,
+          splitDetails: bill.splitDetails,
+          billId: bill.id,
+          updatedAt: now,
+        }));
+        if (updatedOrder) updatedOrders.push(updatedOrder);
       }
+
+      const resolvedTableId = tableId || primaryOrder.tableId;
+      let updatedTable: DiningTable | null = null;
+      if (resolvedTableId) {
+        // listOrders reads committed state (no session) — the orders updated
+        // in this transaction still look unpaid there, so exclude them by id.
+        const settledIds = new Set(targetOrders.map((o) => o.id));
+        const remaining = (await listOrders(vendorId)).filter(
+          (o) =>
+            o.tableId === resolvedTableId &&
+            !settledIds.has(o.id) &&
+            o.paymentStatus !== 'paid' &&
+            o.status !== 'cancelled'
+        );
+        updatedTable = await updateTable(vendorId, resolvedTableId, (t) => ({
+          ...t,
+          status: remaining.length > 0 ? 'occupied' : 'vacant',
+          activeOrderIds: remaining.map((o) => o.id),
+        }));
+      }
+
+      return { bill, updatedOrders, updatedTable };
+    });
+
+    // ---- Post-commit: realtime events ----
+    for (const updatedOrder of updatedOrders) {
+      broadcastEvent(
+        { type: 'order:updated', vendorId, orderId: updatedOrder.id, payload: updatedOrder },
+        [`vendor:${vendorId}`, `order:${updatedOrder.id}`]
+      );
+    }
+    if (updatedTable) {
+      broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
     }
 
     // Dispatch Digital Invoice notification if contact exists and channel enabled
@@ -1977,57 +2052,75 @@ function configureApp(app: express.Express): void {
       return;
     }
 
-    const now = new Date().toISOString();
-    const affectedTableIds = new Set<string>();
-    const revertedOrders: Order[] = [];
-    const deletedBillIds: string[] = [];
+    // Atomic write phase: bill deletes + payment deletes + order reverts + table recompute.
+    const { deletedBillIds, revertedOrders, updatedTables } = await withTransaction(async () => {
+      const now = new Date().toISOString();
+      const affectedTableIds = new Set<string>();
+      const revertedOrders: Order[] = [];
+      const deletedBillIds: string[] = [];
+      const updatedTables: DiningTable[] = [];
 
-    for (const bill of targets) {
-      const removed = await deleteBill(vendorId, bill.id);
-      if (!removed) continue;
-      deletedBillIds.push(bill.id);
+      for (const bill of targets) {
+        const removed = await deleteBill(vendorId, bill.id);
+        if (!removed) continue;
+        deletedBillIds.push(bill.id);
+        await PaymentModel.deleteMany({ vendorId, billId: bill.id }, { session: ambientSession() });
 
-      for (const orderId of bill.orderIds) {
-        const order = await getOrderById(vendorId, orderId);
-        if (!order || order.billId !== bill.id) continue;
-        const updated = await updateOrder(vendorId, order.id, (o) => ({
-          ...o,
-          status: o.status === 'completed' ? 'ready' : o.status,
-          paymentStatus: 'unpaid',
-          paymentMode: undefined,
-          paymentGateway: undefined,
-          paymentTransactionId: undefined,
-          paymentLast4: undefined,
-          splitDetails: undefined,
-          billId: undefined,
-          updatedAt: now,
-        }));
-        if (updated) {
-          revertedOrders.push(updated);
-          broadcastEvent(
-            { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
-            [`vendor:${vendorId}`, `order:${updated.id}`]
-          );
-          if (updated.tableId) affectedTableIds.add(updated.tableId);
+        for (const orderId of bill.orderIds) {
+          const order = await getOrderById(vendorId, orderId);
+          if (!order || order.billId !== bill.id) continue;
+          const updated = await updateOrder(vendorId, order.id, (o) => ({
+            ...o,
+            status: o.status === 'completed' ? 'ready' : o.status,
+            paymentStatus: 'unpaid',
+            paymentMode: undefined,
+            paymentGateway: undefined,
+            paymentTransactionId: undefined,
+            paymentLast4: undefined,
+            paymentVerifiedAt: undefined,
+            splitDetails: undefined,
+            billId: undefined,
+            updatedAt: now,
+          }));
+          if (updated) {
+            revertedOrders.push(updated);
+            if (updated.tableId) affectedTableIds.add(updated.tableId);
+          }
         }
+        if (bill.tableId) affectedTableIds.add(bill.tableId);
       }
-      if (bill.tableId) affectedTableIds.add(bill.tableId);
-    }
 
-    // Recompute occupancy for tables whose orders were reverted to unpaid
-    const allOrders = await listOrders(vendorId);
-    for (const tableId of affectedTableIds) {
-      const remaining = allOrders.filter(
-        (o) => o.tableId === tableId && o.paymentStatus !== 'paid' && o.status !== 'cancelled'
-      );
-      const updatedTable = await updateTable(vendorId, tableId, (t) => ({
-        ...t,
-        status: remaining.length > 0 ? 'occupied' : 'vacant',
-        activeOrderIds: remaining.map((o) => o.id),
-      }));
-      if (updatedTable) {
-        broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
+      // Recompute occupancy for tables whose orders were reverted to unpaid.
+      // listOrders reads committed state — orders reverted in this tx still
+      // look paid there, so substitute their post-revert status explicitly.
+      const allOrders = await listOrders(vendorId);
+      const revertedById = new Map(revertedOrders.map((o) => [o.id, o]));
+      for (const tableId of affectedTableIds) {
+        const remaining = allOrders.filter((o) => {
+          if (o.tableId !== tableId || o.status === 'cancelled') return false;
+          const eff = revertedById.get(o.id) ?? o;
+          return eff.paymentStatus !== 'paid';
+        });
+        const updatedTable = await updateTable(vendorId, tableId, (t) => ({
+          ...t,
+          status: remaining.length > 0 ? 'occupied' : 'vacant',
+          activeOrderIds: remaining.map((o) => o.id),
+        }));
+        if (updatedTable) updatedTables.push(updatedTable);
       }
+
+      return { deletedBillIds, revertedOrders, updatedTables };
+    });
+
+    // ---- Post-commit: realtime events ----
+    for (const updated of revertedOrders) {
+      broadcastEvent(
+        { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
+        [`vendor:${vendorId}`, `order:${updated.id}`]
+      );
+    }
+    for (const updatedTable of updatedTables) {
+      broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
     }
 
     broadcastEvent(

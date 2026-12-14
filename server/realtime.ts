@@ -1,26 +1,12 @@
 import type { Server as HttpServer } from 'http';
-import mongoose from 'mongoose';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { WsEvent } from '../src/shared/types.js';
 import { isMongoConnected } from './store.js';
+import { RealtimeEventModel } from './models.js';
 
 // Vercel/serverless has no persistent WebSocket transport, so every broadcast
-// is also appended to Mongo (short TTL) and served via GET /api/realtime/events.
-const RealtimeEventSchema = new mongoose.Schema(
-  {
-    rooms: { type: [String], required: true },
-    type: { type: String, required: true },
-    vendorId: { type: String },
-    orderId: { type: String },
-    payload: { type: mongoose.Schema.Types.Mixed },
-    createdAt: { type: Date, default: Date.now, expires: 900 },
-  },
-  { timestamps: false }
-);
-
-const RealtimeEventModel =
-  mongoose.models.TableCraftRealtimeEvent ||
-  mongoose.model('TableCraftRealtimeEvent', RealtimeEventSchema);
+// is also appended to Mongo (short TTL, `realtimeevents` collection) and
+// served via GET /api/realtime/events.
 
 function persistBroadcastEvent(event: WsEvent, targetRooms: string[]): void {
   if (!isMongoConnected() || targetRooms.length === 0) return;
@@ -58,7 +44,7 @@ export async function fetchEventsSince(
     .limit(200)
     .lean();
   return docs.map((d) => {
-    const doc = d as {
+    const doc = d as unknown as {
       type: WsEvent['type'];
       vendorId?: string;
       orderId?: string;

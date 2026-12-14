@@ -1,6 +1,3 @@
-import fs from 'fs';
-import fsPromises from 'fs/promises';
-import path from 'path';
 import mongoose from 'mongoose';
 import type {
   Bill,
@@ -20,278 +17,176 @@ import type {
   VendorUser,
 } from '../src/shared/types.js';
 import {
-  createInitialSeedState,
-  defaultOrderTypes,
-  defaultPaymentMethods,
   defaultPlatformSettings,
-  defaultVendorOfferPopup,
-  defaultVendorOffers,
   defaultVendorRoles,
-  defaultVendorSeo,
-  type DatabaseState,
 } from './seed.js';
+import {
+  AuditLogModel,
+  BillModel,
+  CampaignModel,
+  CounterModel,
+  CustomerModel,
+  MenuCategoryModel,
+  MenuItemModel,
+  NotificationLogModel,
+  NotificationTemplateModel,
+  OrderModel,
+  PaymentIntentModel,
+  PaymentModel,
+  PlatformSettingsModel,
+  RealtimeEventModel,
+  ReviewModel,
+  RoleModel,
+  TableModel,
+  UserModel,
+  VendorModel,
+} from './models.js';
+import { ambientSession, withTransaction } from './tx.js';
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
-const DB_FILE = path.join(DATA_DIR, 'tablecraft_db.json');
+// =========================================================================
+// ID MAPPING HELPERS
+// Domain objects use `id`; Mongo docs use `_id`. These helpers translate at
+// the boundary so every exported function keeps the original signatures and
+// return shapes (no `_id` leaks into API responses).
+// =========================================================================
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyDoc = Record<string, any> & { _id?: any; id?: any };
 
-let state: DatabaseState | null = null;
+function dom<T>(doc: AnyDoc | null | undefined): T | undefined {
+  if (doc == null) return undefined;
+  const { _id, ...rest } = doc;
+  const id = (_id ?? doc.id) as string | undefined;
+  return { ...rest, id } as T;
+}
+
+function domMany<T>(docs: AnyDoc[]): T[] {
+  return docs.map((d) => dom<T>(d) as T);
+}
+
+/** Recursively drop `undefined` so fields stay absent instead of becoming null. */
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stripUndefined) as T;
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      out[k] = stripUndefined(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/** Strip `id`/`_id` and return a replacement doc keyed by `_id`. */
+function doc<T extends { id?: string }>(obj: T): AnyDoc {
+  const { id, _id, ...rest } = obj as AnyDoc;
+  const docId = (id ?? _id) as string | undefined;
+  return stripUndefined(docId ? { ...rest, _id: docId } : rest);
+}
+
+// =========================================================================
+// CONNECTION & SESSION HELPERS
+// =========================================================================
 let mongoConnected = false;
-let lastKnownRev = 0;
-let lastSyncCheck = 0;
 
-// On Vercel the function may freeze as soon as the response is sent, so the
-// debounced write-behind flush must be handed to waitUntil() to survive.
-let waitUntilFn: ((promise: Promise<unknown>) => void) | null = null;
-if (process.env.VERCEL) {
-  try {
-    waitUntilFn = (await import('@vercel/functions')).waitUntil;
-  } catch {
-    waitUntilFn = null;
-  }
-}
-
-// =========================================================================
-// O(1) IN-MEMORY INDEXES FOR 1,000+ CONCURRENT ORDERS & FAST CRM LOOKUPS
-// =========================================================================
-const vendorById = new Map<string, Vendor>();
-const vendorBySlug = new Map<string, Vendor>();
-const vendorByCredential = new Map<string, Vendor>();
-const adminByCredential = new Map<string, SuperAdminAccount>();
-const tableById = new Map<string, DiningTable>();
-const tableByVendorAndNumber = new Map<string, DiningTable>();
-const orderById = new Map<string, Order>();
-const ordersByVendor = new Map<string, Order[]>();
-const menuByVendor = new Map<string, MenuItem[]>();
-const tablesByVendor = new Map<string, DiningTable[]>();
-const billsByVendor = new Map<string, Bill[]>();
-const templatesByVendor = new Map<string, NotificationTemplate[]>();
-const logsByVendor = new Map<string, NotificationLog[]>();
-const campaignsByVendor = new Map<string, Campaign[]>();
-const customersByVendor = new Map<string, Customer[]>();
-const customerByLookupKey = new Map<string, Customer>();
-const reviewsByVendor = new Map<string, Review[]>();
-const reviewById = new Map<string, Review>();
-const rolesByVendor = new Map<string, VendorRole[]>();
-const roleById = new Map<string, VendorRole>();
-const usersByVendor = new Map<string, VendorUser[]>();
-const vendorUserById = new Map<string, VendorUser>();
-const vendorUserCredential = new Map<string, VendorUser>();
-
-const publicStorefrontCache = new Map<string, string>();
-let publicVendorsListJsonCache: string | null = null;
-let publicPlatformJsonCache: string | null = null;
-let analyticsCache: { computedAt: number; payload: ReturnType<typeof computePlatformAnalytics> } | null = null;
-
-const AppStateSchema = new mongoose.Schema(
-  {
-    key: { type: String, unique: true, required: true },
-    payload: { type: mongoose.Schema.Types.Mixed, required: true },
-    rev: { type: Number, default: 0 },
-  },
-  { timestamps: true }
-);
-
-const AppStateModel =
-  mongoose.models.TableCraftState || mongoose.model('TableCraftState', AppStateSchema);
-
-function indexVendorCredentials(v: Vendor): void {
-  if (v.loginEmail) vendorByCredential.set(v.loginEmail.trim().toLowerCase(), v);
-  if (v.loginUsername) vendorByCredential.set(v.loginUsername.trim().toLowerCase(), v);
-}
-
-function rebuildIndexes(db: DatabaseState): void {
-  vendorById.clear();
-  vendorBySlug.clear();
-  vendorByCredential.clear();
-  adminByCredential.clear();
-  tableById.clear();
-  tableByVendorAndNumber.clear();
-  orderById.clear();
-  ordersByVendor.clear();
-  menuByVendor.clear();
-  tablesByVendor.clear();
-  billsByVendor.clear();
-  templatesByVendor.clear();
-  logsByVendor.clear();
-  campaignsByVendor.clear();
-  customersByVendor.clear();
-  customerByLookupKey.clear();
-  reviewsByVendor.clear();
-  reviewById.clear();
-  rolesByVendor.clear();
-  roleById.clear();
-  usersByVendor.clear();
-  vendorUserById.clear();
-  vendorUserCredential.clear();
-  publicStorefrontCache.clear();
-  publicVendorsListJsonCache = null;
-  publicPlatformJsonCache = null;
-  analyticsCache = null;
-
-  for (const a of db.superAdmins) {
-    if (a.email) adminByCredential.set(a.email.trim().toLowerCase(), a);
-    if (a.username) adminByCredential.set(a.username.trim().toLowerCase(), a);
-  }
-
-  for (const v of db.vendors) {
-    vendorById.set(v.id, v);
-    vendorBySlug.set(v.slug.toLowerCase(), v);
-    indexVendorCredentials(v);
-  }
-
-  for (const t of db.tables) {
-    tableById.set(t.id, t);
-    tableByVendorAndNumber.set(`${t.vendorId}:${t.number.toLowerCase()}`, t);
-    const list = tablesByVendor.get(t.vendorId) || [];
-    list.push(t);
-    tablesByVendor.set(t.vendorId, list);
-  }
-
-  for (const m of db.menuItems) {
-    const list = menuByVendor.get(m.vendorId) || [];
-    list.push(m);
-    menuByVendor.set(m.vendorId, list);
-  }
-
-  const sortedOrders = [...db.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (const o of sortedOrders) {
-    orderById.set(o.id, o);
-    const list = ordersByVendor.get(o.vendorId) || [];
-    list.push(o);
-    ordersByVendor.set(o.vendorId, list);
-  }
-
-  const sortedBills = [...db.bills].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (const b of sortedBills) {
-    const list = billsByVendor.get(b.vendorId) || [];
-    list.push(b);
-    billsByVendor.set(b.vendorId, list);
-  }
-
-  for (const tpl of db.notificationTemplates) {
-    const list = templatesByVendor.get(tpl.vendorId) || [];
-    list.push(tpl);
-    templatesByVendor.set(tpl.vendorId, list);
-  }
-
-  const sortedLogs = [...db.notificationLogs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (const l of sortedLogs) {
-    const list = logsByVendor.get(l.vendorId) || [];
-    if (list.length < 200) {
-      list.push(l);
-      logsByVendor.set(l.vendorId, list);
-    }
-  }
-
-  const sortedCampaigns = [...db.campaigns].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (const c of sortedCampaigns) {
-    const list = campaignsByVendor.get(c.vendorId) || [];
-    list.push(c);
-    campaignsByVendor.set(c.vendorId, list);
-  }
-
-  const sortedCustomers = [...db.customers].sort((a, b) => b.totalSpend - a.totalSpend);
-  for (const c of sortedCustomers) {
-    const list = customersByVendor.get(c.vendorId) || [];
-    list.push(c);
-    customersByVendor.set(c.vendorId, list);
-    indexCustomer(c);
-  }
-
-  const sortedReviews = [...(db.reviews || [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (const r of sortedReviews) {
-    reviewById.set(r.id, r);
-    const list = reviewsByVendor.get(r.vendorId) || [];
-    list.push(r);
-    reviewsByVendor.set(r.vendorId, list);
-  }
-
-  for (const role of db.vendorRoles || []) {
-    roleById.set(role.id, role);
-    const list = rolesByVendor.get(role.vendorId) || [];
-    list.push(role);
-    rolesByVendor.set(role.vendorId, list);
-  }
-
-  for (const u of db.vendorUsers || []) {
-    vendorUserById.set(u.id, u);
-    if (u.username) vendorUserCredential.set(`u:${u.username.trim().toLowerCase()}`, u);
-    if (u.email) vendorUserCredential.set(`e:${u.email.trim().toLowerCase()}`, u);
-    const list = usersByVendor.get(u.vendorId) || [];
-    list.push(u);
-    usersByVendor.set(u.vendorId, list);
-  }
-}
-
-function indexCustomer(c: Customer): void {
-  if (c.phone) customerByLookupKey.set(`${c.vendorId}:p:${c.phone.trim()}`, c);
-  if (c.email) customerByLookupKey.set(`${c.vendorId}:e:${c.email.trim().toLowerCase()}`, c);
-  customerByLookupKey.set(`${c.vendorId}:n:${c.name.trim().toLowerCase()}`, c);
-}
-
-// =========================================================================
-// COALESCED ASYNC WRITE-BEHIND PERSISTENCE (NON-BLOCKING UNDER HIGH LOAD)
-// =========================================================================
-let dirty = false;
-let flushing = false;
-let flushTimer: ReturnType<typeof setTimeout> | null = null;
-
-async function flushToStorage(): Promise<void> {
-  if (flushing || !dirty) return;
-  flushing = true;
-  dirty = false;
-
-  const snapshot = getState();
-  try {
-    if (mongoConnected) {
-      const doc = await AppStateModel.findOneAndUpdate(
-        { key: 'primary' },
-        { $set: { payload: snapshot }, $inc: { rev: 1 } },
-        { upsert: true, new: true, select: 'rev' }
-      ).lean();
-      const remoteRev = typeof (doc as { rev?: number } | null)?.rev === 'number' ? (doc as { rev: number }).rev : lastKnownRev + 1;
-      lastKnownRev = remoteRev;
-    } else {
-      await fsPromises.mkdir(DATA_DIR, { recursive: true });
-      const tmpFile = `${DB_FILE}.tmp`;
-      await fsPromises.writeFile(tmpFile, JSON.stringify(snapshot), 'utf8');
-      await fsPromises.rename(tmpFile, DB_FILE);
-    }
-  } catch (err) {
-    console.warn('Async persistence warning:', (err as Error).message);
-    dirty = true;
-  } finally {
-    flushing = false;
-    if (dirty) {
-      schedulePersist();
-    }
-  }
-}
-
-export function schedulePersist(): void {
-  dirty = true;
-  if (waitUntilFn) {
-    waitUntilFn(
-      (async () => {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        await flushToStorage();
-      })()
-    );
+export async function initStore(): Promise<void> {
+  const mongoUri = process.env.MONGODB_URI?.trim();
+  if (!mongoUri) {
+    console.warn('MONGODB_URI is not set — database-backed features unavailable.');
     return;
   }
-  if (flushTimer) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    void flushToStorage();
-  }, 350);
+  try {
+    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 8000 });
+    mongoConnected = true;
+    // Ensure indexes exist (idempotent; safe on every boot).
+    await Promise.all([
+      VendorModel.init(),
+      UserModel.init(),
+      RoleModel.init(),
+      TableModel.init(),
+      MenuCategoryModel.init(),
+      MenuItemModel.init(),
+      OrderModel.init(),
+      BillModel.init(),
+      PaymentModel.init(),
+      PaymentIntentModel.init(),
+      CustomerModel.init(),
+      ReviewModel.init(),
+      CampaignModel.init(),
+      NotificationTemplateModel.init(),
+      NotificationLogModel.init(),
+      AuditLogModel.init(),
+      RealtimeEventModel.init(),
+    ]);
+  } catch (err) {
+    mongoConnected = false;
+    console.error('MongoDB connection failed:', (err as Error).message);
+  }
+}
+
+export function isMongoConnected(): boolean {
+  return mongoConnected;
+}
+
+/** Kept for API compatibility — rev-polling is obsolete in the collection model. */
+export async function syncStoreIfStale(): Promise<void> {
+  /* no-op: every read now hits Mongo directly */
 }
 
 export async function persistState(): Promise<void> {
-  schedulePersist();
+  /* no-op: writes are persisted synchronously per operation */
+}
+
+export function schedulePersist(): void {
+  /* no-op */
+}
+
+function sess() {
+  return { session: ambientSession(), lean: true } as const;
+}
+
+function credKeys(username?: string, email?: string) {
+  return {
+    usernameKey: username?.trim().toLowerCase() || undefined,
+    emailKey: email?.trim().toLowerCase() || undefined,
+  };
+}
+
+async function nextOrd(model: mongoose.Model<unknown>, filter: Record<string, unknown>): Promise<number> {
+  const last = (await (model as mongoose.Model<{ ord?: number }>)
+    .findOne(filter)
+    .sort({ ord: -1 })
+    .select('ord')
+    .lean()) as { ord?: number } | null;
+  return (last?.ord ?? -1) + 1;
+}
+
+async function prependOrd(model: mongoose.Model<unknown>, filter: Record<string, unknown>): Promise<number> {
+  const first = (await (model as mongoose.Model<{ ord?: number }>)
+    .findOne(filter)
+    .sort({ ord: 1 })
+    .select('ord')
+    .lean()) as { ord?: number } | null;
+  return (first?.ord ?? 0) - 1;
+}
+
+// =========================================================================
+// DISPOSABLE READ-THROUGH CACHES (never authoritative; TTL-bounded)
+// =========================================================================
+const PUBLIC_CACHE_TTL_MS = 4000; // matches HTTP max-age=5 + margin
+const publicStorefrontCache = new Map<string, { json: string; at: number }>();
+let publicVendorsListJsonCache: { json: string; at: number } | null = null;
+let publicPlatformJsonCache: { json: string; at: number } | null = null;
+let analyticsCache: { computedAt: number; payload: unknown } | null = null;
+
+function cacheFresh(at: number): boolean {
+  return Date.now() - at < PUBLIC_CACHE_TTL_MS;
 }
 
 export function invalidatePublicCache(slug?: string): void {
   publicVendorsListJsonCache = null;
+  publicPlatformJsonCache = null;
+  analyticsCache = null;
   if (slug) {
     publicStorefrontCache.delete(slug.toLowerCase());
   } else {
@@ -300,260 +195,169 @@ export function invalidatePublicCache(slug?: string): void {
 }
 
 export function getPublicCache(slug: string): string | undefined {
-  return publicStorefrontCache.get(slug.toLowerCase());
+  const e = publicStorefrontCache.get(slug.toLowerCase());
+  if (!e || !cacheFresh(e.at)) {
+    if (e) publicStorefrontCache.delete(slug.toLowerCase());
+    return undefined;
+  }
+  return e.json;
 }
 
 export function setPublicCache(slug: string, payload: unknown): string {
   const json = typeof payload === 'string' ? payload : JSON.stringify(payload);
-  publicStorefrontCache.set(slug.toLowerCase(), json);
+  publicStorefrontCache.set(slug.toLowerCase(), { json, at: Date.now() });
   return json;
 }
 
 export function getPublicVendorsListJsonCache(): string | null {
-  return publicVendorsListJsonCache;
+  return publicVendorsListJsonCache && cacheFresh(publicVendorsListJsonCache.at)
+    ? publicVendorsListJsonCache.json
+    : null;
 }
 
 export function setPublicVendorsListJsonCache(payload: unknown): string {
   const json = typeof payload === 'string' ? payload : JSON.stringify(payload);
-  publicVendorsListJsonCache = json;
+  publicVendorsListJsonCache = { json, at: Date.now() };
   return json;
 }
 
 export function getPublicPlatformJsonCache(): string | null {
-  return publicPlatformJsonCache;
+  return publicPlatformJsonCache && cacheFresh(publicPlatformJsonCache.at)
+    ? publicPlatformJsonCache.json
+    : null;
 }
 
 export function setPublicPlatformJsonCache(payload: unknown): string {
   const json = typeof payload === 'string' ? payload : JSON.stringify(payload);
-  publicPlatformJsonCache = json;
+  publicPlatformJsonCache = { json, at: Date.now() };
   return json;
-}
-
-function normalizeDatabaseState(db: DatabaseState): void {
-  const defPlatform = defaultPlatformSettings();
-  if (!db.platformSettings) {
-    db.platformSettings = defPlatform;
-  } else {
-    if (!db.platformSettings.seo) {
-      db.platformSettings.seo = defPlatform.seo;
-    }
-    if (!db.platformSettings.specialOffers) {
-      db.platformSettings.specialOffers = defPlatform.specialOffers;
-    }
-    if (!db.platformSettings.offerPopup) {
-      db.platformSettings.offerPopup = defPlatform.offerPopup;
-    }
-  }
-
-  for (const v of db.vendors) {
-    if (v.entitlements?.sidebarModules) {
-      if (v.entitlements.sidebarModules.offers === undefined) {
-        v.entitlements.sidebarModules.offers = true;
-      }
-      if (v.entitlements.sidebarModules.reviews === undefined) {
-        v.entitlements.sidebarModules.reviews = true;
-      }
-      if (v.entitlements.sidebarModules.users === undefined) {
-        v.entitlements.sidebarModules.users = true;
-      }
-    }
-    if (!v.settings.orderTypes) {
-      v.settings.orderTypes = defaultOrderTypes();
-    }
-    if (!v.settings.paymentMethods) {
-      v.settings.paymentMethods = defaultPaymentMethods(`${v.slug.replace(/[^a-z0-9]/g, '')}@upi`);
-    }
-    if (!v.settings.seo) {
-      v.settings.seo = defaultVendorSeo(
-        v.settings.restaurantName,
-        v.settings.cuisineType,
-        v.settings.tagline,
-        v.settings.heroBannerUrl
-      );
-    }
-    if (!Array.isArray(v.settings.menuCategories)) {
-      const derivedCats = Array.from(
-        new Set(
-          db.menuItems
-            .filter((m) => m.vendorId === v.id && m.category?.trim())
-            .map((m) => m.category.trim())
-        )
-      );
-      v.settings.menuCategories = derivedCats;
-    }
-    if (!v.settings.specialOffers) {
-      v.settings.specialOffers = defaultVendorOffers(v.settings.restaurantName, v.slug);
-    }
-    if (!v.settings.offerPopup) {
-      v.settings.offerPopup = defaultVendorOfferPopup(
-        v.settings.restaurantName,
-        v.slug,
-        v.settings.heroBannerUrl
-      );
-    }
-  }
-
-  for (const o of db.orders) {
-    if (!o.orderType) {
-      o.orderType = o.tableId || o.tableNumber ? 'dine_in' : 'takeaway';
-    }
-  }
-
-  db.reviews ??= [];
-  db.vendorRoles ??= [];
-  db.vendorUsers ??= [];
-}
-
-export async function initStore(): Promise<void> {
-  const mongoUri = process.env.MONGODB_URI?.trim();
-  if (mongoUri) {
-    try {
-      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 4000 });
-      mongoConnected = true;
-      const existing = await AppStateModel.findOne({ key: 'primary' }).lean();
-      if (existing && (existing as { payload?: DatabaseState }).payload) {
-        state = (existing as { payload: DatabaseState }).payload;
-        lastKnownRev = typeof (existing as { rev?: number }).rev === 'number' ? (existing as { rev: number }).rev : 0;
-        normalizeDatabaseState(state);
-        rebuildIndexes(state);
-        lastSyncCheck = Date.now();
-        return;
-      }
-      state = createInitialSeedState();
-      normalizeDatabaseState(state);
-      rebuildIndexes(state);
-      await AppStateModel.create({ key: 'primary', payload: state });
-      lastKnownRev = 0;
-      lastSyncCheck = Date.now();
-      return;
-    } catch (err) {
-      console.warn('MongoDB unavailable, falling back to local JSON persistence:', (err as Error).message);
-      mongoConnected = false;
-    }
-  }
-
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
-      state = JSON.parse(raw) as DatabaseState;
-      normalizeDatabaseState(state);
-      rebuildIndexes(state);
-      return;
-    } catch {
-      // Corrupt file fallback to fresh seed
-    }
-  }
-
-  state = createInitialSeedState();
-  normalizeDatabaseState(state);
-  rebuildIndexes(state);
-  dirty = true;
-  await flushToStorage();
-}
-
-export function isMongoConnected(): boolean {
-  return mongoConnected;
-}
-
-// Serverless instances each cache the whole state in memory. Poll Mongo for a
-// newer revision (throttled) so writes made by other instances become visible.
-const SYNC_INTERVAL_MS = 1500;
-export async function syncStoreIfStale(): Promise<void> {
-  if (!mongoConnected || !state) return;
-  const now = Date.now();
-  if (now - lastSyncCheck < SYNC_INTERVAL_MS) return;
-  lastSyncCheck = now;
-  try {
-    const meta = await AppStateModel.findOne({ key: 'primary' }).select('rev').lean();
-    const remoteRev = typeof (meta as { rev?: number } | null)?.rev === 'number' ? (meta as { rev: number }).rev : 0;
-    if (remoteRev === lastKnownRev) return;
-    const doc = await AppStateModel.findOne({ key: 'primary' }).lean();
-    const payload = (doc as { payload?: DatabaseState } | null)?.payload;
-    if (!payload) {
-      lastKnownRev = remoteRev;
-      return;
-    }
-    state = payload;
-    normalizeDatabaseState(state);
-    rebuildIndexes(state);
-    lastKnownRev = remoteRev;
-  } catch {
-    // Transient Mongo errors: keep serving the in-memory state
-  }
-}
-
-function getState(): DatabaseState {
-  if (!state) {
-    state = createInitialSeedState();
-    rebuildIndexes(state);
-  }
-  return state;
-}
-
-export function sanitizeVendor(vendor: Vendor): Vendor {
-  const { passwordHash: _ph, ...safe } = vendor;
-  return safe;
 }
 
 // =========================================================================
 // PLATFORM SETTINGS
 // =========================================================================
 export async function getPlatformSettings(): Promise<PlatformSettings> {
-  return getState().platformSettings || defaultPlatformSettings();
+  const d = await PlatformSettingsModel.findOne({ key: 'primary' }).lean();
+  const settings = (d as { settings?: PlatformSettings } | null)?.settings;
+  return settings || defaultPlatformSettings();
 }
 
 export async function updatePlatformSettings(
   updates: Partial<PlatformSettings>
 ): Promise<PlatformSettings> {
-  const db = getState();
-  const current = db.platformSettings || defaultPlatformSettings();
+  const current = await getPlatformSettings();
+  const def = defaultPlatformSettings();
   const next: PlatformSettings = {
     ...current,
     ...updates,
-    socialLinks: {
-      ...current.socialLinks,
-      ...(updates.socialLinks || {}),
-    },
-    seo: {
-      ...(current.seo || defaultPlatformSettings().seo!),
-      ...(updates.seo || {}),
-    },
+    socialLinks: { ...current.socialLinks, ...(updates.socialLinks || {}) },
+    seo: { ...(current.seo || def.seo!), ...(updates.seo || {}) },
     specialOffers: updates.specialOffers !== undefined ? updates.specialOffers : current.specialOffers,
     offerPopup: updates.offerPopup
-      ? {
-          ...(current.offerPopup || defaultPlatformSettings().offerPopup!),
-          ...updates.offerPopup,
-        }
+      ? { ...(current.offerPopup || def.offerPopup!), ...updates.offerPopup }
       : current.offerPopup,
     updatedAt: new Date().toISOString(),
   };
-  db.platformSettings = next;
-  publicPlatformJsonCache = null;
-  schedulePersist();
+  await PlatformSettingsModel.findOneAndUpdate(
+    { key: 'primary' },
+    { $set: { settings: next } },
+    { upsert: true, session: ambientSession() }
+  );
+  invalidatePublicCache();
   return next;
 }
 
 // =========================================================================
 // AUTH & VENDORS
 // =========================================================================
+async function findUserByCredential(identifier: string, scope: 'platform' | 'vendor', roles?: string[]) {
+  const key = identifier.trim().toLowerCase();
+  if (!key) return null;
+  const filter: Record<string, unknown> = { scope };
+  if (roles) filter.role = { $in: roles };
+  return UserModel.findOne({
+    ...filter,
+    $or: [{ usernameKey: key }, { emailKey: key }],
+  }).lean();
+}
+
 export async function findSuperAdminByCredential(identifier: string): Promise<SuperAdminAccount | undefined> {
-  return adminByCredential.get(identifier.trim().toLowerCase());
+  const u = (await findUserByCredential(identifier, 'platform', ['super_admin'])) as AnyDoc | null;
+  if (!u) return undefined;
+  return dom<SuperAdminAccount>(u);
 }
 
 export async function findVendorByCredential(identifier: string): Promise<Vendor | undefined> {
-  return vendorByCredential.get(identifier.trim().toLowerCase());
+  const u = (await findUserByCredential(identifier, 'vendor', ['vendor_owner'])) as AnyDoc | null;
+  if (!u?.vendorId) return undefined;
+  return getVendorById(u.vendorId as string);
+}
+
+/** Canonical owner credential record (users collection) for password verification. */
+export async function findVendorOwnerCredential(
+  identifier: string
+): Promise<{ vendorId: string; passwordHash: string; active: boolean; name?: string } | null> {
+  const u = (await findUserByCredential(identifier, 'vendor', ['vendor_owner'])) as AnyDoc | null;
+  if (!u?.vendorId || !u.passwordHash) return null;
+  return {
+    vendorId: u.vendorId as string,
+    passwordHash: u.passwordHash as string,
+    active: u.active !== false,
+    name: u.name as string | undefined,
+  };
+}
+
+interface UserDoc {
+  _id: string;
+  scope: string;
+  vendorId?: string;
+  role: string;
+  roleId?: string;
+  name: string;
+  username?: string;
+  email?: string;
+  passwordHash: string;
+  active: boolean;
+  ord?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+function userToVendorUser(u: UserDoc): VendorUser {
+  return {
+    id: u._id,
+    vendorId: u.vendorId || '',
+    name: u.name,
+    username: u.username || '',
+    email: u.email,
+    passwordHash: u.passwordHash,
+    roleId: u.roleId || '',
+    active: u.active !== false,
+    createdAt: u.createdAt || new Date().toISOString(),
+    updatedAt: u.updatedAt || new Date().toISOString(),
+  };
+}
+
+export async function findVendorUserByCredential(identifier: string): Promise<VendorUser | undefined> {
+  const u = (await findUserByCredential(identifier, 'vendor', ['staff'])) as unknown as UserDoc | null;
+  if (!u) return undefined;
+  return userToVendorUser(u);
 }
 
 export async function listVendors(): Promise<Vendor[]> {
-  return getState().vendors.map(sanitizeVendor);
+  const docs = await VendorModel.find({}).sort({ createdAt: -1, _id: 1 }).lean();
+  return domMany<Vendor>(docs as AnyDoc[]).map(sanitizeVendor);
 }
 
 export async function getVendorById(vendorId: string): Promise<Vendor | undefined> {
-  return vendorById.get(vendorId);
+  const d = await VendorModel.findById(vendorId).lean();
+  return dom<Vendor>(d as AnyDoc);
 }
 
 export async function getVendorBySlug(slug: string): Promise<Vendor | undefined> {
-  return vendorBySlug.get(slug.trim().toLowerCase());
+  const clean = slug.trim().toLowerCase();
+  const d = await VendorModel.findOne({ slug: clean }).lean();
+  return dom<Vendor>(d as AnyDoc);
 }
 
 export async function addVendor(
@@ -561,84 +365,113 @@ export async function addVendor(
   initialTables: DiningTable[],
   initialTemplates: NotificationTemplate[]
 ): Promise<Vendor> {
-  const db = getState();
-  db.vendors.unshift(vendor);
-  vendorById.set(vendor.id, vendor);
-  vendorBySlug.set(vendor.slug.toLowerCase(), vendor);
-  indexVendorCredentials(vendor);
+  const { passwordHash, ...vendorFields } = vendor as Vendor & { passwordHash?: string };
+  const now = new Date().toISOString();
 
-  db.tables.push(...initialTables);
-  const tblList = tablesByVendor.get(vendor.id) || [];
-  for (const t of initialTables) {
-    tableById.set(t.id, t);
-    tableByVendorAndNumber.set(`${t.vendorId}:${t.number.toLowerCase()}`, t);
-    tblList.push(t);
-  }
-  tablesByVendor.set(vendor.id, tblList);
+  await withTransaction(async () => {
+    await VendorModel.insertMany([doc(vendorFields)], { session: ambientSession() });
 
-  db.notificationTemplates.push(...initialTemplates);
-  const tplList = templatesByVendor.get(vendor.id) || [];
-  tplList.push(...initialTemplates);
-  templatesByVendor.set(vendor.id, tplList);
+    // Canonical owner credential record (users collection).
+    await UserModel.insertMany([stripUndefined({
+      _id: `usr-${vendor.id}`,
+      scope: 'vendor',
+      vendorId: vendor.id,
+      role: 'vendor_owner',
+      name: vendor.settings.restaurantName,
+      username: vendor.loginUsername,
+      ...credKeys(vendor.loginUsername, vendor.loginEmail),
+      email: vendor.loginEmail,
+      passwordHash: passwordHash || '',
+      active: true,
+      ord: 0,
+      createdAt: now,
+      updatedAt: now,
+    })], { session: ambientSession() });
+
+    if (initialTables.length) {
+      await TableModel.insertMany(initialTables.map((t, i) => ({ ...doc(t), ord: i })), { session: ambientSession() });
+    }
+    if (initialTemplates.length) {
+      await NotificationTemplateModel.insertMany(initialTemplates.map((t) => doc(t)), { session: ambientSession() });
+    }
+  });
 
   invalidatePublicCache(vendor.slug);
-  analyticsCache = null;
-  schedulePersist();
   return sanitizeVendor(vendor);
 }
 
 export async function updateVendor(vendorId: string, updater: (v: Vendor) => Vendor): Promise<Vendor | null> {
-  const db = getState();
-  const idx = db.vendors.findIndex((v) => v.id === vendorId);
-  if (idx === -1) return null;
-  const prev = db.vendors[idx];
-  const prevSlug = prev.slug.toLowerCase();
-  const prevEmail = prev.loginEmail?.trim().toLowerCase();
-  const prevUser = prev.loginUsername?.trim().toLowerCase();
+  const existing = await VendorModel.findById(vendorId).lean();
+  if (!existing) return null;
+  const prev = dom<Vendor>(existing as AnyDoc)!;
 
-  const next = updater(prev);
-  db.vendors[idx] = next;
+  const next = updater({ ...prev });
+  const { passwordHash: nextPasswordHash, ...vendorFields } = next as Vendor & {
+    passwordHash?: string;
+  };
+  const prevPasswordHash = (prev as { passwordHash?: string }).passwordHash;
+  const session = ambientSession();
 
-  vendorById.set(next.id, next);
-  if (prevSlug !== next.slug.toLowerCase()) {
-    vendorBySlug.delete(prevSlug);
+  // Mirror credential changes onto the canonical owner user record.
+  const ownerFilter = { scope: 'vendor', vendorId, role: 'vendor_owner' };
+  const ownerExists = await UserModel.exists(ownerFilter).session(session ?? null);
+  if (ownerExists) {
+    const userUpdate: Record<string, unknown> = {};
+    if (next.loginUsername !== prev.loginUsername) {
+      userUpdate.username = next.loginUsername;
+      userUpdate.usernameKey = next.loginUsername?.trim().toLowerCase();
+    }
+    if (next.loginEmail !== prev.loginEmail) {
+      userUpdate.email = next.loginEmail;
+      userUpdate.emailKey = next.loginEmail?.trim().toLowerCase();
+    }
+    if (nextPasswordHash && nextPasswordHash !== prevPasswordHash) {
+      userUpdate.passwordHash = nextPasswordHash;
+    }
+    userUpdate.updatedAt = next.updatedAt || new Date().toISOString();
+    const meaningful = Object.keys(userUpdate).some((k) => k !== 'updatedAt');
+    if (meaningful) {
+      await UserModel.updateOne(ownerFilter, { $set: userUpdate }, { session });
+    }
   }
-  vendorBySlug.set(next.slug.toLowerCase(), next);
-  if (prevEmail) vendorByCredential.delete(prevEmail);
-  if (prevUser) vendorByCredential.delete(prevUser);
-  indexVendorCredentials(next);
 
-  invalidatePublicCache(prevSlug);
+  await VendorModel.replaceOne({ _id: vendorId }, doc(vendorFields), { session });
+
+  invalidatePublicCache(prev.slug);
   invalidatePublicCache(next.slug);
-  analyticsCache = null;
-
-  schedulePersist();
   return sanitizeVendor(next);
 }
 
 export async function deleteVendor(vendorId: string): Promise<Vendor | null> {
-  const db = getState();
-  const idx = db.vendors.findIndex((v) => v.id === vendorId);
-  if (idx === -1) return null;
-  const removed = db.vendors[idx];
+  const existing = await VendorModel.findById(vendorId).lean();
+  if (!existing) return null;
+  const removed = dom<Vendor>(existing as AnyDoc)!;
 
-  db.vendors.splice(idx, 1);
-  db.tables = db.tables.filter((t) => t.vendorId !== vendorId);
-  db.menuItems = db.menuItems.filter((m) => m.vendorId !== vendorId);
-  db.orders = db.orders.filter((o) => o.vendorId !== vendorId);
-  db.bills = db.bills.filter((b) => b.vendorId !== vendorId);
-  db.customers = db.customers.filter((c) => c.vendorId !== vendorId);
-  db.notificationTemplates = db.notificationTemplates.filter((t) => t.vendorId !== vendorId);
-  db.notificationLogs = db.notificationLogs.filter((l) => l.vendorId !== vendorId);
-  db.campaigns = db.campaigns.filter((c) => c.vendorId !== vendorId);
-  db.reviews = db.reviews.filter((r) => r.vendorId !== vendorId);
-  db.vendorRoles = db.vendorRoles.filter((r) => r.vendorId !== vendorId);
-  db.vendorUsers = db.vendorUsers.filter((u) => u.vendorId !== vendorId);
+  await withTransaction(async () => {
+    const session = ambientSession();
+    const scoped = { vendorId };
+    await Promise.all([
+      VendorModel.deleteOne({ _id: vendorId }, { session }),
+      UserModel.deleteMany({ ...scoped, scope: 'vendor' }, { session }),
+      RoleModel.deleteMany(scoped, { session }),
+      TableModel.deleteMany(scoped, { session }),
+      MenuCategoryModel.deleteMany(scoped, { session }),
+      MenuItemModel.deleteMany(scoped, { session }),
+      OrderModel.deleteMany(scoped, { session }),
+      BillModel.deleteMany(scoped, { session }),
+      PaymentModel.deleteMany(scoped, { session }),
+      PaymentIntentModel.deleteMany(scoped, { session }),
+      CustomerModel.deleteMany(scoped, { session }),
+      ReviewModel.deleteMany(scoped, { session }),
+      CampaignModel.deleteMany(scoped, { session }),
+      NotificationTemplateModel.deleteMany(scoped, { session }),
+      NotificationLogModel.deleteMany(scoped, { session }),
+      AuditLogModel.deleteMany(scoped, { session }),
+      CounterModel.deleteMany(scoped, { session }),
+    ]);
+  });
 
-  rebuildIndexes(db);
   invalidatePublicCache();
-  analyticsCache = null;
-  schedulePersist();
   return removed;
 }
 
@@ -646,32 +479,33 @@ export async function deleteVendor(vendorId: string): Promise<Vendor | null> {
 // TABLES
 // =========================================================================
 export async function listTables(vendorId: string): Promise<DiningTable[]> {
-  return tablesByVendor.get(vendorId) || [];
+  const docs = await TableModel.find({ vendorId }).sort({ ord: 1, _id: 1 }).lean();
+  return domMany<DiningTable>(docs as AnyDoc[]);
 }
 
 export async function getTableById(vendorId: string, tableId: string): Promise<DiningTable | undefined> {
-  const t = tableById.get(tableId);
-  return t && t.vendorId === vendorId ? t : undefined;
+  const d = await TableModel.findOne({ _id: tableId, vendorId }).lean();
+  return dom<DiningTable>(d as AnyDoc);
 }
 
 export async function getTableByNumber(vendorId: string, tableNumber: string): Promise<DiningTable | undefined> {
-  const norm = tableNumber.trim().toLowerCase();
-  return (
-    tableByVendorAndNumber.get(`${vendorId}:${norm}`) ||
-    (tableById.get(tableNumber)?.vendorId === vendorId ? tableById.get(tableNumber) : undefined)
-  );
+  const trimmed = tableNumber.trim();
+  const d = await TableModel.findOne({
+    vendorId,
+    $or: [{ number: new RegExp(`^${escapeRegex(trimmed)}$`, 'i') }, { _id: trimmed }],
+  }).lean();
+  return dom<DiningTable>(d as AnyDoc);
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export async function addTable(table: DiningTable): Promise<DiningTable> {
-  getState().tables.push(table);
-  tableById.set(table.id, table);
-  tableByVendorAndNumber.set(`${table.vendorId}:${table.number.toLowerCase()}`, table);
-  const list = tablesByVendor.get(table.vendorId) || [];
-  list.push(table);
-  tablesByVendor.set(table.vendorId, list);
-  const v = vendorById.get(table.vendorId);
+  const ord = await nextOrd(TableModel, { vendorId: table.vendorId });
+  await TableModel.insertMany([{ ...doc(table), ord }], { session: ambientSession() });
+  const v = await getVendorById(table.vendorId);
   if (v) invalidatePublicCache(v.slug);
-  schedulePersist();
   return table;
 }
 
@@ -680,40 +514,18 @@ export async function updateTable(
   tableId: string,
   updater: (t: DiningTable) => DiningTable
 ): Promise<DiningTable | null> {
-  const db = getState();
-  const existing = tableById.get(tableId);
-  if (!existing || existing.vendorId !== vendorId) return null;
-  const next = updater(existing);
-  const idx = db.tables.findIndex((t) => t.id === tableId);
-  if (idx !== -1) db.tables[idx] = next;
-  tableById.set(next.id, next);
-  tableByVendorAndNumber.set(`${next.vendorId}:${next.number.toLowerCase()}`, next);
-  const list = tablesByVendor.get(vendorId);
-  if (list) {
-    const lIdx = list.findIndex((t) => t.id === tableId);
-    if (lIdx !== -1) list[lIdx] = next;
-  }
-  schedulePersist();
+  const existing = await TableModel.findOne({ _id: tableId, vendorId }).lean();
+  if (!existing) return null;
+  const next = updater(dom<DiningTable>(existing as AnyDoc)!);
+  await TableModel.replaceOne({ _id: tableId }, doc(next), { session: ambientSession() });
   return next;
 }
 
 export async function deleteTable(vendorId: string, tableId: string): Promise<boolean> {
-  const db = getState();
-  const existing = tableById.get(tableId);
-  if (!existing || existing.vendorId !== vendorId) return false;
-  db.tables = db.tables.filter((t) => t.id !== tableId);
-  tableById.delete(tableId);
-  tableByVendorAndNumber.delete(`${vendorId}:${existing.number.toLowerCase()}`);
-  const list = tablesByVendor.get(vendorId);
-  if (list) {
-    tablesByVendor.set(
-      vendorId,
-      list.filter((t) => t.id !== tableId)
-    );
-  }
-  const v = vendorById.get(vendorId);
+  const res = await TableModel.deleteOne({ _id: tableId, vendorId }, { session: ambientSession() });
+  if (!res.deletedCount) return false;
+  const v = await getVendorById(vendorId);
   if (v) invalidatePublicCache(v.slug);
-  schedulePersist();
   return true;
 }
 
@@ -721,17 +533,16 @@ export async function deleteTable(vendorId: string, tableId: string): Promise<bo
 // MENU ITEMS
 // =========================================================================
 export async function listMenuItems(vendorId: string): Promise<MenuItem[]> {
-  return menuByVendor.get(vendorId) || [];
+  const docs = await MenuItemModel.find({ vendorId }).sort({ ord: 1, _id: 1 }).lean();
+  return domMany<MenuItem>(docs as AnyDoc[]);
 }
 
 export async function addMenuItem(item: MenuItem): Promise<MenuItem> {
-  getState().menuItems.unshift(item);
-  const list = menuByVendor.get(item.vendorId) || [];
-  list.unshift(item);
-  menuByVendor.set(item.vendorId, list);
-  const v = vendorById.get(item.vendorId);
+  // Original semantics: new items are unshifted (appear first).
+  const ord = await prependOrd(MenuItemModel, { vendorId: item.vendorId });
+  await MenuItemModel.insertMany([{ ...doc(item), ord }], { session: ambientSession() });
+  const v = await getVendorById(item.vendorId);
   if (v) invalidatePublicCache(v.slug);
-  schedulePersist();
   return item;
 }
 
@@ -740,65 +551,48 @@ export async function updateMenuItem(
   itemId: string,
   updater: (m: MenuItem) => MenuItem
 ): Promise<MenuItem | null> {
-  const db = getState();
-  const idx = db.menuItems.findIndex((m) => m.vendorId === vendorId && m.id === itemId);
-  if (idx === -1) return null;
-  const next = updater(db.menuItems[idx]);
-  db.menuItems[idx] = next;
-  const list = menuByVendor.get(vendorId);
-  if (list) {
-    const lIdx = list.findIndex((m) => m.id === itemId);
-    if (lIdx !== -1) list[lIdx] = next;
-  }
-  const v = vendorById.get(vendorId);
+  const existing = await MenuItemModel.findOne({ _id: itemId, vendorId }).lean();
+  if (!existing) return null;
+  const next = updater(dom<MenuItem>(existing as AnyDoc)!);
+  await MenuItemModel.replaceOne({ _id: itemId }, doc(next), { session: ambientSession() });
+  const v = await getVendorById(vendorId);
   if (v) invalidatePublicCache(v.slug);
-  schedulePersist();
   return next;
 }
 
 export async function deleteMenuItem(vendorId: string, itemId: string): Promise<boolean> {
-  const db = getState();
-  const before = db.menuItems.length;
-  db.menuItems = db.menuItems.filter((m) => !(m.vendorId === vendorId && m.id === itemId));
-  if (db.menuItems.length === before) return false;
-  const list = menuByVendor.get(vendorId);
-  if (list) {
-    menuByVendor.set(
-      vendorId,
-      list.filter((m) => m.id !== itemId)
-    );
-  }
-  const v = vendorById.get(vendorId);
+  const res = await MenuItemModel.deleteOne({ _id: itemId, vendorId }, { session: ambientSession() });
+  if (!res.deletedCount) return false;
+  const v = await getVendorById(vendorId);
   if (v) invalidatePublicCache(v.slug);
-  schedulePersist();
   return true;
 }
 
 // =========================================================================
-// ORDERS (O(1) INDEXED FOR HIGH CONCURRENCY)
+// ORDERS
 // =========================================================================
-export async function listOrders(vendorId: string, limit = 250): Promise<Order[]> {
-  const list = ordersByVendor.get(vendorId) || [];
-  return list.length > limit ? list.slice(0, limit) : list;
+export async function listOrders(vendorId: string, limit = 250, before?: string): Promise<Order[]> {
+  const filter: Record<string, unknown> = { vendorId };
+  if (before) filter.createdAt = { $lt: before }; // ISO strings sort chronologically
+  const docs = await OrderModel.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit)
+    .lean();
+  return domMany<Order>(docs as AnyDoc[]);
 }
 
 export async function getOrderByIdGlobal(orderId: string): Promise<Order | undefined> {
-  return orderById.get(orderId);
+  const d = await OrderModel.findById(orderId).lean();
+  return dom<Order>(d as AnyDoc);
 }
 
 export async function getOrderById(vendorId: string, orderId: string): Promise<Order | undefined> {
-  const o = orderById.get(orderId);
-  return o && o.vendorId === vendorId ? o : undefined;
+  const d = await OrderModel.findOne({ _id: orderId, vendorId }).lean();
+  return dom<Order>(d as AnyDoc);
 }
 
 export async function addOrder(order: Order): Promise<Order> {
-  getState().orders.unshift(order);
-  orderById.set(order.id, order);
-  const list = ordersByVendor.get(order.vendorId) || [];
-  list.unshift(order);
-  ordersByVendor.set(order.vendorId, list);
-  analyticsCache = null;
-  schedulePersist();
+  await OrderModel.insertMany([doc(order)], { session: ambientSession() });
   return order;
 }
 
@@ -807,124 +601,95 @@ export async function updateOrder(
   orderId: string,
   updater: (o: Order) => Order
 ): Promise<Order | null> {
-  const existing = orderById.get(orderId);
-  if (!existing || existing.vendorId !== vendorId) return null;
-  const next = updater(existing);
-  orderById.set(orderId, next);
-
-  const db = getState();
-  const idx = db.orders.findIndex((o) => o.id === orderId);
-  if (idx !== -1) db.orders[idx] = next;
-
-  const list = ordersByVendor.get(vendorId);
-  if (list) {
-    const lIdx = list.findIndex((o) => o.id === orderId);
-    if (lIdx !== -1) list[lIdx] = next;
-  }
-  analyticsCache = null;
-  schedulePersist();
+  const existing = await OrderModel.findOne({ _id: orderId, vendorId }).lean();
+  if (!existing) return null;
+  const next = updater(dom<Order>(existing as AnyDoc)!);
+  await OrderModel.replaceOne({ _id: orderId }, doc(next), { session: ambientSession() });
   return next;
 }
 
 export async function deleteOrder(vendorId: string, orderId: string): Promise<boolean> {
-  const db = getState();
-  const before = db.orders.length;
-  db.orders = db.orders.filter((o) => !(o.vendorId === vendorId && o.id === orderId));
-  if (db.orders.length === before) return false;
-  orderById.delete(orderId);
-  const list = ordersByVendor.get(vendorId);
-  if (list) {
-    ordersByVendor.set(
-      vendorId,
-      list.filter((o) => o.id !== orderId)
-    );
-  }
-  analyticsCache = null;
-  schedulePersist();
-  return true;
+  const res = await OrderModel.deleteOne({ _id: orderId, vendorId }, { session: ambientSession() });
+  return res.deletedCount > 0;
 }
 
 // =========================================================================
-// BILLS (O(1) INDEXED)
+// BILLS
 // =========================================================================
-export async function listBills(vendorId: string, limit = 250): Promise<Bill[]> {
-  const list = billsByVendor.get(vendorId) || [];
-  return list.length > limit ? list.slice(0, limit) : list;
+export async function listBills(vendorId: string, limit = 250, before?: string): Promise<Bill[]> {
+  const filter: Record<string, unknown> = { vendorId };
+  if (before) filter.createdAt = { $lt: before };
+  const docs = await BillModel.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit)
+    .lean();
+  return domMany<Bill>(docs as AnyDoc[]);
 }
 
 export async function addBill(bill: Bill): Promise<Bill> {
-  getState().bills.unshift(bill);
-  const list = billsByVendor.get(bill.vendorId) || [];
-  list.unshift(bill);
-  billsByVendor.set(bill.vendorId, list);
-  schedulePersist();
+  await BillModel.insertMany([doc(bill)], { session: ambientSession() });
   return bill;
 }
 
 export async function deleteBill(vendorId: string, billId: string): Promise<Bill | null> {
-  const db = getState();
-  const idx = db.bills.findIndex((b) => b.vendorId === vendorId && b.id === billId);
-  if (idx === -1) return null;
-  const [removed] = db.bills.splice(idx, 1);
-  const list = billsByVendor.get(vendorId) || [];
-  const vi = list.findIndex((b) => b.id === billId);
-  if (vi !== -1) list.splice(vi, 1);
-  schedulePersist();
-  return removed;
+  const existing = await BillModel.findOne({ _id: billId, vendorId }).lean();
+  if (!existing) return null;
+  await BillModel.deleteOne({ _id: billId }, { session: ambientSession() });
+  return dom<Bill>(existing as AnyDoc)!;
 }
 
 // =========================================================================
-// CRM CUSTOMERS (O(1) INDEXED LOOKUP FOR 1,000+ CONCURRENT CHECKOUTS)
+// CUSTOMERS (CRM)
 // =========================================================================
+function customerEmailRegex(email: string): RegExp {
+  return new RegExp(`^${escapeRegex(email)}$`, 'i');
+}
+
+async function findCustomerCandidate(order: Order, session?: mongoose.ClientSession | null) {
+  const normPhone = order.customerPhone?.trim();
+  const normEmail = order.customerEmail?.trim().toLowerCase();
+  const normName = order.customerName.trim();
+  const opts = { session: session ?? undefined, sort: { totalSpend: -1 as const } };
+
+  if (normPhone) {
+    const byPhone = await CustomerModel.findOne({ vendorId: order.vendorId, phone: normPhone }, null, opts).lean();
+    if (byPhone) return byPhone;
+  }
+  if (normEmail) {
+    const byEmail = await CustomerModel.findOne(
+      { vendorId: order.vendorId, email: customerEmailRegex(normEmail) },
+      null,
+      opts
+    ).lean();
+    if (byEmail) return byEmail;
+  }
+  if (!normPhone && !normEmail) {
+    const byName = await CustomerModel.findOne({ vendorId: order.vendorId, name: normName }, null, opts).lean();
+    if (byName) return byName;
+  }
+  return null;
+}
+
 export async function listCustomers(vendorId: string): Promise<Customer[]> {
-  return customersByVendor.get(vendorId) || [];
+  const docs = await CustomerModel.find({ vendorId }).sort({ totalSpend: -1, _id: 1 }).lean();
+  return domMany<Customer>(docs as AnyDoc[]);
 }
 
 export async function deleteCustomer(vendorId: string, customerId: string): Promise<boolean> {
-  const db = getState();
-  const idx = db.customers.findIndex((c) => c.vendorId === vendorId && c.id === customerId);
-  if (idx === -1) return false;
-  const [removed] = db.customers.splice(idx, 1);
-
-  const keys = [
-    removed.phone ? `${vendorId}:p:${removed.phone.trim()}` : null,
-    removed.email ? `${vendorId}:e:${removed.email.trim().toLowerCase()}` : null,
-    `${vendorId}:n:${removed.name.trim().toLowerCase()}`,
-  ];
-  for (const key of keys) {
-    if (key && customerByLookupKey.get(key) === removed) {
-      customerByLookupKey.delete(key);
-    }
-  }
-
-  const list = customersByVendor.get(vendorId);
-  if (list) {
-    customersByVendor.set(
-      vendorId,
-      list.filter((c) => c.id !== customerId)
-    );
-  }
-
-  analyticsCache = null;
-  schedulePersist();
-  return true;
+  const res = await CustomerModel.deleteOne({ _id: customerId, vendorId }, { session: ambientSession() });
+  return res.deletedCount > 0;
 }
 
 export async function upsertCustomerFromOrder(order: Order): Promise<Customer> {
-  const db = getState();
+  const session = ambientSession();
   const normPhone = order.customerPhone?.trim();
   const normEmail = order.customerEmail?.trim().toLowerCase();
   const normName = order.customerName.trim();
 
-  let customer: Customer | undefined =
-    (normPhone ? customerByLookupKey.get(`${order.vendorId}:p:${normPhone}`) : undefined) ||
-    (normEmail ? customerByLookupKey.get(`${order.vendorId}:e:${normEmail}`) : undefined) ||
-    (!normPhone && !normEmail
-      ? customerByLookupKey.get(`${order.vendorId}:n:${normName.toLowerCase()}`)
-      : undefined);
+  const existing = await findCustomerCandidate(order, session);
 
-  if (!customer) {
-    customer = {
+  if (!existing) {
+    const customer: Customer = {
       id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       vendorId: order.vendorId,
       name: normName,
@@ -940,37 +705,35 @@ export async function upsertCustomerFromOrder(order: Order): Promise<Customer> {
     for (const item of order.items) {
       customer.favoriteDishes[item.name] = (customer.favoriteDishes[item.name] || 0) + item.qty;
     }
-    db.customers.unshift(customer);
-    const list = customersByVendor.get(order.vendorId) || [];
-    list.push(customer);
-    customersByVendor.set(order.vendorId, list);
-    indexCustomer(customer);
-  } else {
-    customer.name = normName || customer.name;
-    if (normPhone) customer.phone = normPhone;
-    if (normEmail) customer.email = normEmail;
-    customer.visitCount += 1;
-    customer.totalSpend = Number((customer.totalSpend + order.total).toFixed(2));
-    customer.lastVisitAt = order.createdAt;
-    for (const item of order.items) {
-      customer.favoriteDishes[item.name] = (customer.favoriteDishes[item.name] || 0) + item.qty;
-    }
-    const tags = new Set<string>(customer.tags.filter((t) => t !== 'New'));
-    if (customer.visitCount >= 2) tags.add('Repeat');
-    if (customer.visitCount >= 4 || customer.totalSpend >= 3500) tags.add('VIP');
-    customer.tags = Array.from(tags);
-    indexCustomer(customer);
+    await CustomerModel.insertMany([doc(customer)], { session });
+    return customer;
   }
 
-  schedulePersist();
+  const customer = dom<Customer>(existing as AnyDoc)!;
+  customer.name = normName || customer.name;
+  if (normPhone) customer.phone = normPhone;
+  if (normEmail) customer.email = normEmail;
+  customer.visitCount += 1;
+  customer.totalSpend = Number((customer.totalSpend + order.total).toFixed(2));
+  customer.lastVisitAt = order.createdAt;
+  for (const item of order.items) {
+    customer.favoriteDishes[item.name] = (customer.favoriteDishes[item.name] || 0) + item.qty;
+  }
+  const tags = new Set<string>(customer.tags.filter((t) => t !== 'New'));
+  if (customer.visitCount >= 2) tags.add('Repeat');
+  if (customer.visitCount >= 4 || customer.totalSpend >= 3500) tags.add('VIP');
+  customer.tags = Array.from(tags);
+
+  await CustomerModel.replaceOne({ _id: customer.id }, doc(customer), { session });
   return customer;
 }
 
 // =========================================================================
-// NOTIFICATIONS & CAMPAIGNS (O(1) INDEXED)
+// NOTIFICATIONS & CAMPAIGNS
 // =========================================================================
 export async function listNotificationTemplates(vendorId: string): Promise<NotificationTemplate[]> {
-  return templatesByVendor.get(vendorId) || [];
+  const docs = await NotificationTemplateModel.find({ vendorId }).sort({ _id: 1 }).lean();
+  return domMany<NotificationTemplate>(docs as AnyDoc[]);
 }
 
 export async function updateNotificationTemplate(
@@ -978,241 +741,257 @@ export async function updateNotificationTemplate(
   templateId: string,
   updates: { subject?: string; body?: string }
 ): Promise<NotificationTemplate | null> {
-  const db = getState();
-  const idx = db.notificationTemplates.findIndex((t) => t.vendorId === vendorId && t.id === templateId);
-  if (idx === -1) return null;
+  const existing = await NotificationTemplateModel.findOne({ _id: templateId, vendorId }).lean();
+  if (!existing) return null;
   const updated = {
-    ...db.notificationTemplates[idx],
+    ...dom<NotificationTemplate>(existing as AnyDoc)!,
     ...(updates.subject !== undefined ? { subject: updates.subject } : {}),
     ...(updates.body !== undefined ? { body: updates.body } : {}),
   };
-  db.notificationTemplates[idx] = updated;
-  const vList = templatesByVendor.get(vendorId);
-  if (vList) {
-    const vIdx = vList.findIndex((t) => t.id === templateId);
-    if (vIdx !== -1) vList[vIdx] = updated;
-  }
-  schedulePersist();
+  await NotificationTemplateModel.replaceOne({ _id: templateId }, doc(updated), { session: ambientSession() });
   return updated;
 }
 
-export async function listNotificationLogs(vendorId: string): Promise<NotificationLog[]> {
-  return logsByVendor.get(vendorId) || [];
+const NOTIFICATION_LOG_DISPLAY_LIMIT = 200;
+const NOTIFICATION_LOG_GLOBAL_CAP = 5000;
+
+export async function listNotificationLogs(
+  vendorId: string,
+  limit = NOTIFICATION_LOG_DISPLAY_LIMIT,
+  from?: string,
+  to?: string
+): Promise<NotificationLog[]> {
+  const filter: Record<string, unknown> = { vendorId };
+  if (from || to) {
+    filter.createdAt = {
+      ...(from ? { $gte: from } : {}),
+      ...(to ? { $lte: to } : {}),
+    };
+  }
+  const docs = await NotificationLogModel.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit)
+    .lean();
+  return domMany<NotificationLog>(docs as AnyDoc[]);
 }
 
 export async function addNotificationLog(log: NotificationLog): Promise<NotificationLog> {
-  const db = getState();
-  db.notificationLogs.unshift(log);
-  if (db.notificationLogs.length > 5000) {
-    db.notificationLogs.length = 5000;
+  await NotificationLogModel.insertMany([doc(log)], { session: ambientSession() });
+  // Preserve the historical global cap (oldest-first trim beyond 5000).
+  const total = await NotificationLogModel.estimatedDocumentCount();
+  if (total > NOTIFICATION_LOG_GLOBAL_CAP) {
+    const excess = total - NOTIFICATION_LOG_GLOBAL_CAP;
+    const oldest = await NotificationLogModel.find({})
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(excess)
+      .select('_id')
+      .lean();
+    if (oldest.length) {
+      await NotificationLogModel.deleteMany({ _id: { $in: oldest.map((d) => (d as AnyDoc)._id) } });
+    }
   }
-  const vList = logsByVendor.get(log.vendorId) || [];
-  vList.unshift(log);
-  if (vList.length > 200) vList.length = 200;
-  logsByVendor.set(log.vendorId, vList);
-  schedulePersist();
   return log;
 }
 
 export async function listCampaigns(vendorId: string): Promise<Campaign[]> {
-  return campaignsByVendor.get(vendorId) || [];
+  const docs = await CampaignModel.find({ vendorId }).sort({ createdAt: -1, _id: -1 }).lean();
+  return domMany<Campaign>(docs as AnyDoc[]);
 }
 
 export async function addCampaign(campaign: Campaign): Promise<Campaign> {
-  getState().campaigns.unshift(campaign);
-  const vList = campaignsByVendor.get(campaign.vendorId) || [];
-  vList.unshift(campaign);
-  campaignsByVendor.set(campaign.vendorId, vList);
-  schedulePersist();
+  await CampaignModel.insertMany([doc(campaign)], { session: ambientSession() });
   return campaign;
 }
 
 // =========================================================================
-// PLATFORM & VENDOR CHART ANALYTICS (SINGLE O(N) PASS + SHORT CACHE)
+// PLATFORM ANALYTICS (aggregation pipelines — no full-collection scans)
 // =========================================================================
-function computePlatformAnalytics() {
-  const db = getState();
-  const revMap = new Map<string, { orders: number; revenue: number }>();
+interface PlatformAnalytics {
+  totalVendors: number;
+  activeVendors: number;
+  suspendedVendors: number;
+  totalOrders: number;
+  totalGmv: number;
+  totalCustomers: number;
+  revenueByVendor: {
+    vendorId: string;
+    name: string;
+    slug: string;
+    orders: number;
+    revenue: number;
+    customers: number;
+  }[];
+  hourlySeries: { label: string; orders: number; revenue: number }[];
+}
+
+export async function getPlatformAnalytics(): Promise<PlatformAnalytics> {
+  if (analyticsCache && Date.now() - analyticsCache.computedAt < 2000) {
+    return analyticsCache.payload as PlatformAnalytics;
+  }
 
   const buckets = 8;
   const nowMs = Date.now();
   const bucketMs = 3 * 3600_000;
-  const windowStart = nowMs - buckets * bucketMs;
+  const windowStartMs = nowMs - buckets * bucketMs;
+  const windowStartIso = new Date(windowStartMs).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const [vendors, orderGroups, windowOrders, totalOrders, totalCustomers, customerGroups] =
+    await Promise.all([
+      VendorModel.find({}).select('slug status settings.restaurantName').lean(),
+      OrderModel.aggregate([
+        { $match: { status: { $ne: 'cancelled' } } },
+        { $group: { _id: '$vendorId', orders: { $sum: 1 }, revenue: { $sum: '$total' } } },
+      ]),
+      OrderModel.find(
+        { status: { $ne: 'cancelled' }, createdAt: { $gte: windowStartIso, $lte: nowIso } },
+        { vendorId: 1, total: 1, createdAt: 1 }
+      ).lean(),
+      OrderModel.countDocuments({}),
+      CustomerModel.countDocuments({}),
+      CustomerModel.aggregate([{ $group: { _id: '$vendorId', n: { $sum: 1 } } }]),
+    ]);
+
+  const revMap = new Map<string, { orders: number; revenue: number }>();
+  for (const g of orderGroups as { _id: string; orders: number; revenue: number }[]) {
+    revMap.set(g._id, { orders: g.orders, revenue: g.revenue });
+  }
+  const custMap = new Map<string, number>();
+  for (const g of customerGroups as { _id: string; n: number }[]) custMap.set(g._id, g.n);
+
   const bucketCounts = new Array<number>(buckets).fill(0);
   const bucketRevs = new Array<number>(buckets).fill(0);
-
-  let totalGmv = 0;
-
-  for (const o of db.orders) {
-    if (o.status === 'cancelled') continue;
-    totalGmv += o.total;
-
-    const cur = revMap.get(o.vendorId) || { orders: 0, revenue: 0 };
-    cur.orders += 1;
-    cur.revenue += o.total;
-    revMap.set(o.vendorId, cur);
-
-    const t = Date.parse(o.createdAt);
-    if (t >= windowStart && t <= nowMs) {
-      const idx = Math.min(buckets - 1, Math.max(0, Math.floor((t - windowStart) / bucketMs)));
-      bucketCounts[idx] += 1;
-      bucketRevs[idx] += o.total;
-    }
+  for (const o of windowOrders as { total?: number; createdAt?: string }[]) {
+    const t = Date.parse(o.createdAt || '');
+    if (!Number.isFinite(t)) continue;
+    const idx = Math.min(buckets - 1, Math.max(0, Math.floor((t - windowStartMs) / bucketMs)));
+    bucketCounts[idx] += 1;
+    bucketRevs[idx] += Number(o.total) || 0;
   }
 
   let activeVendors = 0;
   let suspendedVendors = 0;
-  const revenueByVendor = db.vendors
+  let totalGmv = 0;
+  for (const stat of revMap.values()) totalGmv += stat.revenue;
+
+  const revenueByVendor = domMany<Vendor>(vendors as AnyDoc[])
     .map((v) => {
       if (v.status === 'active') activeVendors += 1;
       else suspendedVendors += 1;
       const stat = revMap.get(v.id) || { orders: 0, revenue: 0 };
-      const custCount = (customersByVendor.get(v.id) || []).length;
       return {
         vendorId: v.id,
         name: v.settings.restaurantName,
         slug: v.slug,
         orders: stat.orders,
         revenue: Number(stat.revenue.toFixed(2)),
-        customers: custCount,
+        customers: custMap.get(v.id) || 0,
       };
     })
     .sort((a, b) => b.revenue - a.revenue);
 
-  const hourlySeries: { label: string; orders: number; revenue: number }[] = [];
-  for (let i = 0; i < buckets; i++) {
-    const end = windowStart + (i + 1) * bucketMs;
-    const label = new Date(end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    hourlySeries.push({
-      label,
-      orders: bucketCounts[i],
+  const hourlySeries = bucketCounts.map((orders, i) => {
+    const end = windowStartMs + (i + 1) * bucketMs;
+    return {
+      label: new Date(end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      orders,
       revenue: Number(bucketRevs[i].toFixed(2)),
-    });
-  }
+    };
+  });
 
-  return {
-    totalVendors: db.vendors.length,
+  const payload: PlatformAnalytics = {
+    totalVendors: vendors.length,
     activeVendors,
     suspendedVendors,
-    totalOrders: db.orders.length,
+    totalOrders,
     totalGmv: Number(totalGmv.toFixed(2)),
-    totalCustomers: db.customers.length,
+    totalCustomers,
     revenueByVendor,
     hourlySeries,
   };
-}
-
-export async function getPlatformAnalytics(): Promise<ReturnType<typeof computePlatformAnalytics>> {
-  const now = Date.now();
-  if (analyticsCache && now - analyticsCache.computedAt < 2000) {
-    return analyticsCache.payload;
-  }
-  const payload = computePlatformAnalytics();
-  analyticsCache = { computedAt: now, payload };
+  analyticsCache = { computedAt: Date.now(), payload };
   return payload;
 }
 
 // =========================================================================
-// CUSTOMER REVIEWS & FEEDBACK
+// REVIEWS
 // =========================================================================
 export function sanitizeReview(review: Review): Review {
   return review;
 }
 
 export async function listReviews(vendorId: string): Promise<Review[]> {
-  return reviewsByVendor.get(vendorId) || [];
+  const docs = await ReviewModel.find({ vendorId }).sort({ createdAt: -1, _id: -1 }).lean();
+  return domMany<Review>(docs as AnyDoc[]);
 }
 
 export async function getReviewById(reviewId: string): Promise<Review | undefined> {
-  return reviewById.get(reviewId);
+  const d = await ReviewModel.findById(reviewId).lean();
+  return dom<Review>(d as AnyDoc);
 }
 
 export async function findReviewByOrderId(vendorId: string, orderId: string): Promise<Review | undefined> {
-  return (reviewsByVendor.get(vendorId) || []).find((r) => r.orderId === orderId);
+  const d = await ReviewModel.findOne({ vendorId, orderId }).lean();
+  return dom<Review>(d as AnyDoc);
 }
 
 export async function addReview(review: Review): Promise<Review> {
-  getState().reviews.unshift(review);
-  reviewById.set(review.id, review);
-  const list = reviewsByVendor.get(review.vendorId) || [];
-  list.unshift(review);
-  reviewsByVendor.set(review.vendorId, list);
-  schedulePersist();
+  await ReviewModel.insertMany([doc(review)], { session: ambientSession() });
   return review;
 }
 
-export async function updateReview(
-  reviewId: string,
-  updater: (r: Review) => Review
-): Promise<Review | null> {
-  const db = getState();
-  const idx = db.reviews.findIndex((r) => r.id === reviewId);
-  if (idx === -1) return null;
-  const next = updater(db.reviews[idx]);
-  db.reviews[idx] = next;
-  reviewById.set(reviewId, next);
-  const list = reviewsByVendor.get(next.vendorId);
-  if (list) {
-    const lIdx = list.findIndex((r) => r.id === reviewId);
-    if (lIdx !== -1) list[lIdx] = next;
-  }
-  schedulePersist();
+export async function updateReview(reviewId: string, updater: (r: Review) => Review): Promise<Review | null> {
+  const existing = await ReviewModel.findById(reviewId).lean();
+  if (!existing) return null;
+  const next = updater(dom<Review>(existing as AnyDoc)!);
+  await ReviewModel.replaceOne({ _id: reviewId }, doc(next), { session: ambientSession() });
   return next;
 }
 
 export async function deleteReview(reviewId: string): Promise<boolean> {
-  const db = getState();
-  const existing = reviewById.get(reviewId);
-  if (!existing) return false;
-  db.reviews = db.reviews.filter((r) => r.id !== reviewId);
-  reviewById.delete(reviewId);
-  const list = reviewsByVendor.get(existing.vendorId);
-  if (list) {
-    reviewsByVendor.set(
-      existing.vendorId,
-      list.filter((r) => r.id !== reviewId)
-    );
-  }
-  schedulePersist();
-  return true;
+  const res = await ReviewModel.deleteOne({ _id: reviewId }, { session: ambientSession() });
+  return res.deletedCount > 0;
 }
 
 // =========================================================================
 // VENDOR ROLES & STAFF USERS (RBAC)
 // =========================================================================
+export function sanitizeVendor(vendor: Vendor): Vendor {
+  const { passwordHash: _ph, ...safe } = vendor;
+  return safe;
+}
+
 export function sanitizeVendorUser(user: VendorUser): Omit<VendorUser, 'passwordHash'> {
   const { passwordHash: _ph, ...safe } = user;
   return safe;
 }
 
 export async function listVendorRoles(vendorId: string): Promise<VendorRole[]> {
-  let list = rolesByVendor.get(vendorId);
-  if (!list || list.length === 0) {
-    // Lazily seed starter roles the first time a vendor opens Users & Roles
+  let docs = await RoleModel.find({ vendorId }).sort({ ord: 1, _id: 1 }).lean();
+  if (!docs.length) {
+    // Lazily seed starter roles (idempotent — deterministic IDs).
     const defaults = defaultVendorRoles(vendorId);
-    getState().vendorRoles.push(...defaults);
-    list = [];
-    for (const role of defaults) {
-      roleById.set(role.id, role);
-      list.push(role);
+    try {
+      await RoleModel.insertMany(
+        defaults.map((r, i) => ({ ...doc(r), ord: i })),
+        { ordered: false, session: ambientSession() }
+      );
+    } catch {
+      // duplicates already exist — re-read below
     }
-    rolesByVendor.set(vendorId, list);
-    schedulePersist();
+    docs = await RoleModel.find({ vendorId }).sort({ ord: 1, _id: 1 }).lean();
   }
-  return list;
+  return domMany<VendorRole>(docs as AnyDoc[]);
 }
 
 export async function getVendorRoleById(roleId: string): Promise<VendorRole | undefined> {
-  return roleById.get(roleId);
+  const d = await RoleModel.findById(roleId).lean();
+  return dom<VendorRole>(d as AnyDoc);
 }
 
 export async function addVendorRole(role: VendorRole): Promise<VendorRole> {
-  getState().vendorRoles.push(role);
-  roleById.set(role.id, role);
-  const list = rolesByVendor.get(role.vendorId) || [];
-  list.push(role);
-  rolesByVendor.set(role.vendorId, list);
-  schedulePersist();
+  const ord = await nextOrd(RoleModel, { vendorId: role.vendorId });
+  await RoleModel.insertMany([{ ...doc(role), ord }], { session: ambientSession() });
   return role;
 }
 
@@ -1220,61 +999,48 @@ export async function updateVendorRole(
   roleId: string,
   updater: (r: VendorRole) => VendorRole
 ): Promise<VendorRole | null> {
-  const db = getState();
-  const idx = db.vendorRoles.findIndex((r) => r.id === roleId);
-  if (idx === -1) return null;
-  const next = updater(db.vendorRoles[idx]);
-  db.vendorRoles[idx] = next;
-  roleById.set(roleId, next);
-  const list = rolesByVendor.get(next.vendorId);
-  if (list) {
-    const lIdx = list.findIndex((r) => r.id === roleId);
-    if (lIdx !== -1) list[lIdx] = next;
-  }
-  schedulePersist();
+  const existing = await RoleModel.findById(roleId).lean();
+  if (!existing) return null;
+  const next = updater(dom<VendorRole>(existing as AnyDoc)!);
+  await RoleModel.replaceOne({ _id: roleId }, doc(next), { session: ambientSession() });
   return next;
 }
 
 export async function deleteVendorRole(roleId: string): Promise<boolean> {
-  const db = getState();
-  const existing = roleById.get(roleId);
-  if (!existing) return false;
-  db.vendorRoles = db.vendorRoles.filter((r) => r.id !== roleId);
-  roleById.delete(roleId);
-  const list = rolesByVendor.get(existing.vendorId);
-  if (list) {
-    rolesByVendor.set(
-      existing.vendorId,
-      list.filter((r) => r.id !== roleId)
-    );
-  }
-  schedulePersist();
-  return true;
+  const res = await RoleModel.deleteOne({ _id: roleId }, { session: ambientSession() });
+  return res.deletedCount > 0;
 }
 
 export async function listVendorUsers(vendorId: string): Promise<VendorUser[]> {
-  return usersByVendor.get(vendorId) || [];
+  const docs = await UserModel.find({ vendorId, role: 'staff' })
+    .sort({ ord: 1, _id: 1 })
+    .lean();
+  return (docs as unknown as UserDoc[]).map(userToVendorUser);
 }
 
 export async function getVendorUserById(userId: string): Promise<VendorUser | undefined> {
-  return vendorUserById.get(userId);
-}
-
-export async function findVendorUserByCredential(identifier: string): Promise<VendorUser | undefined> {
-  const key = identifier.trim().toLowerCase();
-  return vendorUserCredential.get(`u:${key}`) || vendorUserCredential.get(`e:${key}`);
+  const docu = await UserModel.findOne({ _id: userId, role: 'staff' }).lean();
+  return docu ? userToVendorUser(docu as unknown as UserDoc) : undefined;
 }
 
 export async function addVendorUser(user: VendorUser): Promise<VendorUser> {
-  const db = getState();
-  db.vendorUsers.push(user);
-  vendorUserById.set(user.id, user);
-  if (user.username) vendorUserCredential.set(`u:${user.username.trim().toLowerCase()}`, user);
-  if (user.email) vendorUserCredential.set(`e:${user.email.trim().toLowerCase()}`, user);
-  const list = usersByVendor.get(user.vendorId) || [];
-  list.push(user);
-  usersByVendor.set(user.vendorId, list);
-  schedulePersist();
+  const ord = await nextOrd(UserModel, { vendorId: user.vendorId, role: 'staff' });
+  await UserModel.insertMany([stripUndefined({
+    _id: user.id,
+    scope: 'vendor',
+    vendorId: user.vendorId,
+    role: 'staff',
+    roleId: user.roleId,
+    name: user.name,
+    username: user.username,
+    ...credKeys(user.username, user.email),
+    email: user.email,
+    passwordHash: user.passwordHash,
+    active: user.active,
+    ord,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  })], { session: ambientSession() });
   return user;
 }
 
@@ -1282,53 +1048,39 @@ export async function updateVendorUser(
   userId: string,
   updater: (u: VendorUser) => VendorUser
 ): Promise<VendorUser | null> {
-  const db = getState();
-  const idx = db.vendorUsers.findIndex((u) => u.id === userId);
-  if (idx === -1) return null;
-  const prev = db.vendorUsers[idx];
-  const prevUserKey = prev.username?.trim().toLowerCase();
-  const prevEmailKey = prev.email?.trim().toLowerCase();
+  const existing = await UserModel.findOne({ _id: userId, role: 'staff' }).lean();
+  if (!existing) return null;
+  const prev = userToVendorUser(existing as unknown as UserDoc);
   const next = updater(prev);
-  db.vendorUsers[idx] = next;
-  vendorUserById.set(userId, next);
-  if (prevUserKey && prevUserKey !== next.username?.trim().toLowerCase()) {
-    vendorUserCredential.delete(`u:${prevUserKey}`);
-  }
-  if (prevEmailKey && prevEmailKey !== next.email?.trim().toLowerCase()) {
-    vendorUserCredential.delete(`e:${prevEmailKey}`);
-  }
-  if (next.username) vendorUserCredential.set(`u:${next.username.trim().toLowerCase()}`, next);
-  if (next.email) vendorUserCredential.set(`e:${next.email.trim().toLowerCase()}`, next);
-  const list = usersByVendor.get(next.vendorId);
-  if (list) {
-    const lIdx = list.findIndex((u) => u.id === userId);
-    if (lIdx !== -1) list[lIdx] = next;
-  }
-  schedulePersist();
+  await UserModel.replaceOne(
+    { _id: userId },
+    stripUndefined({
+      _id: userId,
+      scope: 'vendor',
+      vendorId: next.vendorId,
+      role: 'staff',
+      roleId: next.roleId,
+      name: next.name,
+      username: next.username,
+      ...credKeys(next.username, next.email),
+      email: next.email,
+      passwordHash: next.passwordHash,
+      active: next.active,
+      ord: (existing as { ord?: number }).ord,
+      createdAt: next.createdAt,
+      updatedAt: next.updatedAt,
+    }),
+    { session: ambientSession() }
+  );
   return next;
 }
 
 export async function deleteVendorUser(userId: string): Promise<boolean> {
-  const db = getState();
-  const existing = vendorUserById.get(userId);
-  if (!existing) return false;
-  db.vendorUsers = db.vendorUsers.filter((u) => u.id !== userId);
-  vendorUserById.delete(userId);
-  if (existing.username) vendorUserCredential.delete(`u:${existing.username.trim().toLowerCase()}`);
-  if (existing.email) vendorUserCredential.delete(`e:${existing.email.trim().toLowerCase()}`);
-  const list = usersByVendor.get(existing.vendorId);
-  if (list) {
-    usersByVendor.set(
-      existing.vendorId,
-      list.filter((u) => u.id !== userId)
-    );
-  }
-  schedulePersist();
-  return true;
+  const res = await UserModel.deleteOne({ _id: userId, role: 'staff' }, { session: ambientSession() });
+  return res.deletedCount > 0;
 }
 
 // True when every permission in `requested` is also granted in `granted`.
-// Used to stop non-owner staff from escalating privileges beyond their own role.
 export function permissionsWithinScope(
   requested: VendorPermissions,
   granted: VendorPermissions
@@ -1342,3 +1094,28 @@ export function permissionsWithinScope(
   }
   return true;
 }
+
+// Re-exports for services that need models / transactions / counters.
+export { withTransaction, ambientSession };
+export {
+  AuditLogModel,
+  BillModel,
+  CampaignModel,
+  CounterModel,
+  CustomerModel,
+  MenuCategoryModel,
+  MenuItemModel,
+  NotificationLogModel,
+  NotificationTemplateModel,
+  OrderModel,
+  PaymentIntentModel,
+  PaymentModel,
+  PlatformSettingsModel,
+  RealtimeEventModel,
+  ReviewModel,
+  RoleModel,
+  TableModel,
+  UserModel,
+  VendorModel,
+};
+export { nextSequence, formatOrderNumber, formatBillNumber, ensureCounterAtLeast } from './counters.js';
