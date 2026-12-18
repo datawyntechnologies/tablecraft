@@ -21,10 +21,13 @@ import {
   PublicWebsiteNavbar,
 } from '../components/PublicWebsiteShell';
 import { SeoHead } from '../components/SeoHead';
+import { useDemoCtaEnabled, useDemoEnquiry } from '../context/DemoEnquiryContext';
 import { usePlatform } from '../context/PlatformContext';
 
 export default function AboutPage() {
-  const { platform } = usePlatform();
+  const { platform, saasPublic } = usePlatform();
+  const { openDemoEnquiry } = useDemoEnquiry();
+  const contactDemoEnabled = useDemoCtaEnabled('contact');
 
   const platformSteps = [
     {
@@ -253,6 +256,15 @@ export default function AboutPage() {
                       {platform.socialLinks.website}
                     </a>
                   </p>
+                )}
+                {contactDemoEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => openDemoEnquiry({ source: 'contact' })}
+                    className="pt-2 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--tc-primary)] hover:brightness-110 text-white text-xs font-bold cursor-pointer transition-all"
+                  >
+                    {saasPublic?.landing.demoCtaText || 'Get Free Demo'}
+                  </button>
                 )}
               </div>
             </div>

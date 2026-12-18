@@ -9,5 +9,11 @@
       "source": "/((?!api|ws|robots|sitemap).*)",
       "destination": "/index.html"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/saas",
+      "schedule": "0 * * * *"
+    }
   ]
 }

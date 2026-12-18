@@ -44,6 +44,7 @@ const VendorSchema = new Schema(
     // canonically on the users collection (role:'vendor_owner').
     loginEmail: str,
     loginUsername: str,
+    requiresSubscription: { type: Boolean, default: false },
     entitlements: { type: Schema.Types.Mixed, required: true },
     settings: { type: Schema.Types.Mixed, required: true },
     createdAt: isoString,
@@ -479,31 +480,257 @@ const SubscriptionPlanSchema = new Schema(
     _id: str,
     code: { type: String, required: true, unique: true },
     name: { type: String, required: true },
-    priceInr: { type: Number, required: true },
-    features: { type: Schema.Types.Mixed, default: {} },
+    description: str,
+    badge: str,
+    ctaText: str,
+    recommended: { type: Boolean, default: false },
+    currency: { type: String, default: 'INR' },
+    prices: { type: Schema.Types.Mixed, default: {} }, // per BillingInterval -> number (major units)
+    originalPrices: { type: Schema.Types.Mixed },
+    discountPercent: Number,
+    setupFee: Number,
+    freeTrialDays: Number,
+    customQuote: { type: Boolean, default: false },
     active: { type: Boolean, default: true },
+    archived: { type: Boolean, default: false },
+    publiclyVisible: { type: Boolean, default: true },
+    showPricingCard: { type: Boolean, default: true },
+    displayOrder: { type: Number, default: 0 },
+    features: { type: [Schema.Types.Mixed], default: [] }, // PlanFeatureAssignment[]
     createdAt: isoString,
     updatedAt: isoString,
   },
   { timestamps: false, versionKey: false }
 );
+SubscriptionPlanSchema.index({ active: 1, archived: 1, displayOrder: 1 });
+SubscriptionPlanSchema.index({ publiclyVisible: 1 });
 export const SubscriptionPlanModel = model('SubscriptionPlan', SubscriptionPlanSchema, 'subscriptionPlans');
+
+const FeatureDefinitionSchema = new Schema(
+  {
+    _id: str,
+    key: { type: String, required: true, unique: true },
+    name: { type: String, required: true },
+    description: str,
+    category: { type: String, required: true },
+    module: str, // SidebarModuleKey when the feature gates a vendor module
+    entitlementKey: { type: String, enum: ['whatsappAlerts', 'emailAlerts'] },
+    limitKey: str,
+    implemented: { type: Boolean, default: true },
+    active: { type: Boolean, default: true },
+    displayOrder: { type: Number, default: 0 },
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+FeatureDefinitionSchema.index({ category: 1, displayOrder: 1 });
+export const FeatureDefinitionModel = model('FeatureDefinition', FeatureDefinitionSchema, 'featureDefinitions');
 
 const SubscriptionSchema = new Schema(
   {
     _id: str,
     vendorId: { type: String, required: true },
     planId: str,
-    status: { type: String, enum: ['trialing', 'active', 'past_due', 'cancelled'], default: 'active' },
+    status: {
+      type: String,
+      enum: ['trial', 'active', 'expired', 'suspended', 'cancelled'],
+      default: 'active',
+    },
+    billingInterval: { type: String, enum: ['monthly', 'quarterly', 'half_yearly', 'annual', 'one_time'] },
+    paymentStatus: { type: String, enum: ['unpaid', 'paid', 'trial', 'manual'], default: 'manual' },
+    isTrial: { type: Boolean, default: false },
+    isDemo: { type: Boolean, default: false },
+    demoExpiresAt: isoString,
+    trialEndsAt: isoString,
     currentPeriodStart: isoString,
     currentPeriodEnd: isoString,
+    limitOverrides: { type: Schema.Types.Mixed },
+    featureOverrides: { type: Schema.Types.Mixed },
+    // SaaS coupon applied at assignment (Module 9.7)
+    couponId: str,
+    couponCode: str,
+    couponDiscountPaise: { type: Number },
+    originalAmountPaise: { type: Number },
+    finalAmountPaise: { type: Number },
+    /** Recurring per-interval charge in integer paise (post-discount, excl. one-time fees). Module 9.8. */
+    recurringAmountPaise: { type: Number },
+    adminNotes: str,
+    assignedBy: str,
     createdAt: isoString,
     updatedAt: isoString,
   },
   { timestamps: false, versionKey: false }
 );
 SubscriptionSchema.index({ vendorId: 1, status: 1 });
+SubscriptionSchema.index({ vendorId: 1, createdAt: -1 });
+SubscriptionSchema.index({ status: 1, currentPeriodEnd: 1 });
+SubscriptionSchema.index({ createdAt: -1 });
 export const SubscriptionModel = model('Subscription', SubscriptionSchema, 'subscriptions');
+
+const DemoEnquirySchema = new Schema(
+  {
+    _id: str,
+    name: { type: String, required: true },
+    restaurantName: { type: String, required: true },
+    phone: { type: String, required: true },
+    email: { type: String, required: true },
+    restaurantType: str,
+    tableCount: Number,
+    city: str,
+    preferredDemoDate: str,
+    preferredContactMethod: { type: String, enum: ['phone', 'email', 'whatsapp'] },
+    currentSystem: str,
+    selectedPlanId: str,
+    message: str,
+    status: {
+      type: String,
+      enum: ['new', 'contacted', 'demo_scheduled', 'demo_completed', 'converted', 'not_interested', 'rejected'],
+      default: 'new',
+    },
+    priority: { type: String, enum: ['low', 'normal', 'high'], default: 'normal' },
+    adminNotes: str,
+    assignedTo: str,
+    statusHistory: { type: [Schema.Types.Mixed], default: [] },
+    source: { type: String, default: 'landing_page' },
+    // Structured lead acquisition channel (Phase 9.1 lead management).
+    leadSource: {
+      type: String,
+      enum: ['website', 'phone', 'whatsapp', 'referral', 'social_media', 'other'],
+    },
+    demoVendorId: str,
+    convertedSubscriptionId: str,
+    convertedAt: isoString,
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+DemoEnquirySchema.index({ status: 1, createdAt: -1 });
+DemoEnquirySchema.index({ createdAt: -1 });
+DemoEnquirySchema.index({ phone: 1, createdAt: -1 });
+DemoEnquirySchema.index({ email: 1, createdAt: -1 });
+DemoEnquirySchema.index({ leadSource: 1, createdAt: -1 });
+DemoEnquirySchema.index({ status: 1, leadSource: 1 });
+export const DemoEnquiryModel = model('DemoEnquiry', DemoEnquirySchema, 'demoEnquiries');
+
+const SubscriptionHistorySchema = new Schema(
+  {
+    _id: str,
+    vendorId: { type: String, required: true },
+    action: { type: String, required: true },
+    fromPlanId: str,
+    toPlanId: str,
+    actorId: str,
+    notes: str,
+    createdAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+SubscriptionHistorySchema.index({ vendorId: 1, createdAt: -1 });
+SubscriptionHistorySchema.index({ createdAt: -1 });
+export const SubscriptionHistoryModel = model('SubscriptionHistory', SubscriptionHistorySchema, 'subscriptionHistory');
+
+// =========================================================================
+// RATE LIMITS (shared across serverless instances; TTL-cleaned)
+// =========================================================================
+const RateLimitSchema = new Schema(
+  {
+    _id: str, // `${bucket}:${key}`
+    hits: { type: [Date], default: [] },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: false, versionKey: false }
+);
+RateLimitSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const RateLimitModel = model('RateLimit', RateLimitSchema, 'rateLimits');
+
+// =========================================================================
+// SAAS NOTIFICATIONS (platform-scoped; delivery-status tracked, provider-ready)
+// =========================================================================
+const SaasNotificationSchema = new Schema(
+  {
+    _id: str,
+    kind: { type: String, required: true }, // e.g. 'demo_expiry_reminder' | 'demo_expired'
+    vendorId: str,
+    subscriptionId: str,
+    enquiryId: str,
+    channel: { type: String, enum: ['in_app', 'email', 'whatsapp'], required: true },
+    status: { type: String, enum: ['queued', 'sent', 'failed', 'skipped'], required: true },
+    // Unique per logical notification+channel — guarantees idempotent scheduling.
+    dedupeKey: str,
+    scheduledFor: isoString,
+    sentAt: isoString,
+    error: str,
+    reason: str,
+    payload: { type: Schema.Types.Mixed },
+    createdAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+SaasNotificationSchema.index({ dedupeKey: 1 }, { unique: true, sparse: true });
+SaasNotificationSchema.index({ vendorId: 1, createdAt: -1 });
+SaasNotificationSchema.index({ kind: 1, createdAt: -1 });
+SaasNotificationSchema.index({ status: 1, scheduledFor: 1 });
+export const SaasNotificationModel = model('SaasNotification', SaasNotificationSchema, 'saasNotifications');
+
+// =========================================================================
+// SAAS SCHEDULED JOBS (persistent lock + run tracking for Vercel Cron)
+// =========================================================================
+const SaasScheduledJobSchema = new Schema(
+  {
+    _id: str,
+    jobKey: { type: String, required: true },
+    status: { type: String, enum: ['idle', 'running', 'success', 'failed'], default: 'idle' },
+    lockedAt: isoString,
+    lockedBy: str,
+    attempts: { type: Number, default: 0 },
+    lastRunAt: isoString,
+    lastFinishedAt: isoString,
+    lastError: str,
+    lastResult: { type: Schema.Types.Mixed },
+    recentRuns: {
+      type: [
+        {
+          _id: false,
+          at: isoString,
+          status: { type: String },
+          error: str,
+          stats: { type: Schema.Types.Mixed },
+        },
+      ],
+      default: [],
+    },
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+SaasScheduledJobSchema.index({ jobKey: 1 }, { unique: true });
+export const SaasScheduledJobModel = model('SaasScheduledJob', SaasScheduledJobSchema, 'saasScheduledJobs');
+
+// =========================================================================
+// FEATURE USAGE DAILY (aggregated SaaS analytics — Module 9.4)
+// One doc per vendor+feature+UTC-day; atomic $inc upserts, no raw events.
+// =========================================================================
+const FeatureUsageDailySchema = new Schema(
+  {
+    _id: str,
+    vendorId: { type: String, required: true },
+    featureKey: { type: String, required: true },
+    date: { type: String, required: true }, // YYYY-MM-DD (UTC)
+    usageCount: { type: Number, default: 0 },
+    actions: { type: Schema.Types.Mixed, default: {} }, // {created: n, updated: n, ...}
+    lastUsedAt: isoString,
+    createdAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+FeatureUsageDailySchema.index({ vendorId: 1, featureKey: 1, date: 1 }, { unique: true });
+FeatureUsageDailySchema.index({ featureKey: 1, date: 1 });
+FeatureUsageDailySchema.index({ vendorId: 1, date: 1 });
+FeatureUsageDailySchema.index({ date: 1 });
+export const FeatureUsageDailyModel = model('FeatureUsageDaily', FeatureUsageDailySchema, 'featureUsageDaily');
 
 // =========================================================================
 // REALTIME EVENTS (temporary polling buffer — 15-minute TTL preserved)
@@ -552,5 +779,226 @@ const MigrationStateSchema = new Schema(
   { timestamps: false, versionKey: false }
 );
 export const MigrationStateModel = model('MigrationState', MigrationStateSchema, 'migrationstate');
+
+// =========================================================================
+// PLAN RECOMMENDATIONS (Module 9.5 — intelligent upgrade suggestions)
+// =========================================================================
+const PlanRecommendationSchema = new Schema(
+  {
+    vendorId: { type: String, required: true, index: true },
+    currentPlanId: { type: String, default: null },
+    suggestedPlanId: { type: String, required: true },
+    triggerType: {
+      type: String,
+      enum: ['limit_threshold', 'limit_consistent', 'feature_locked'],
+      required: true,
+    },
+    featureKey: { type: String, default: null },
+    limitKey: { type: String, default: null },
+    usage: { type: Number, default: null },
+    limit: { type: Schema.Types.Mixed, default: null }, // number | 'unlimited'
+    percent: { type: Number, default: null },
+    message: { type: String, required: true },
+    status: {
+      type: String,
+      enum: ['active', 'dismissed', 'accepted', 'expired'],
+      default: 'active',
+      index: true,
+    },
+    // vendorId:currentPlanId:suggestedPlanId:triggerType:featureKey|limitKey
+    dedupeKey: { type: String, required: true, unique: true },
+  },
+  { timestamps: { createdAt: 'createdAt', updatedAt: 'updatedAt' } }
+);
+PlanRecommendationSchema.index({ vendorId: 1, status: 1 });
+PlanRecommendationSchema.index({ status: 1, triggerType: 1 });
+export const PlanRecommendationModel = model(
+  'PlanRecommendation',
+  PlanRecommendationSchema,
+  'planRecommendations'
+);
+
+// =========================================================================
+// QUOTATIONS (Module 9.6 — custom enterprise sales)
+// =========================================================================
+// All monetary fields (*Paise) are integer paise — never floats.
+const QuotationSchema = new Schema(
+  {
+    _id: str,
+    quotationNumber: { type: String, required: true, unique: true },
+    enquiryId: str,
+    vendorId: str,
+    clientName: { type: String, required: true },
+    companyName: str,
+    email: str,
+    phone: str,
+    basePlanId: str,
+    billingInterval: { type: String, enum: ['monthly', 'quarterly', 'half_yearly', 'annual', 'one_time'] },
+    customBaseAmountPaise: { type: Number },
+    customFeatures: { type: [Schema.Types.Mixed], default: [] },
+    customLimits: { type: [Schema.Types.Mixed], default: [] },
+    setupFeePaise: { type: Number, default: 0 },
+    discountType: { type: String, enum: ['none', 'fixed', 'percent'], default: 'none' },
+    discountValue: { type: Number, default: 0 },
+    serviceChargePercent: { type: Number, default: 0 },
+    taxRatePercent: { type: Number, default: 0 },
+    validUntil: isoString,
+    termsAndConditions: str,
+    notes: str,
+    // Computed snapshot (integer paise)
+    baseAmountPaise: { type: Number, required: true, default: 0 },
+    discountAmountPaise: { type: Number, default: 0 },
+    serviceChargesPaise: { type: Number, default: 0 },
+    taxAmountPaise: { type: Number, default: 0 },
+    finalAmountPaise: { type: Number, required: true, default: 0 },
+    currency: { type: String, default: 'INR' },
+    status: {
+      type: String,
+      enum: ['draft', 'sent', 'accepted', 'rejected', 'expired', 'converted'],
+      default: 'draft',
+      index: true,
+    },
+    acceptedSnapshot: { type: Schema.Types.Mixed },
+    createdBy: str,
+    sentAt: isoString,
+    acceptedAt: isoString,
+    acceptedBy: str,
+    rejectedAt: isoString,
+    convertedAt: isoString,
+    convertedSubscriptionId: str,
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+QuotationSchema.index({ status: 1, createdAt: -1 });
+QuotationSchema.index({ enquiryId: 1 });
+QuotationSchema.index({ vendorId: 1 });
+QuotationSchema.index({ clientName: 1 });
+export const QuotationModel = model('Quotation', QuotationSchema, 'quotations');
+
+// =========================================================================
+// SAAS SUBSCRIPTION COUPONS (Module 9.7)
+// Completely separate from restaurant food/order coupons.
+// =========================================================================
+const SaasCouponSchema = new Schema(
+  {
+    _id: str,
+    code: { type: String, required: true, unique: true }, // normalized UPPERCASE
+    name: { type: String, required: true },
+    description: str,
+    discountType: { type: String, enum: ['percentage', 'fixed'], required: true },
+    /** Whole percent (1-100) for percentage, integer paise for fixed. */
+    discountValue: { type: Number, required: true },
+    maximumDiscountPaise: { type: Number },
+    minimumAmountPaise: { type: Number, default: 0 },
+    startsAt: isoString,
+    expiresAt: isoString,
+    totalUsageLimit: { type: Number },
+    perCustomerUsageLimit: { type: Number },
+    usageCount: { type: Number, default: 0 },
+    applicablePlanIds: { type: [String], default: [] }, // empty = all plans
+    applicableBillingIntervals: { type: [String], default: [] }, // empty = all
+    firstSubscriptionOnly: { type: Boolean, default: false },
+    isActive: { type: Boolean, default: true },
+    createdBy: str,
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+SaasCouponSchema.index({ isActive: 1, code: 1 });
+SaasCouponSchema.index({ expiresAt: 1 });
+export const SaasCouponModel = model('SaasCoupon', SaasCouponSchema, 'saasCoupons');
+
+const SaasCouponRedemptionSchema = new Schema(
+  {
+    _id: str,
+    couponId: { type: String, required: true, index: true },
+    code: { type: String, required: true },
+    vendorId: { type: String, required: true, index: true },
+    subscriptionId: { type: String, required: true },
+    quotationId: str,
+    originalAmountPaise: { type: Number, required: true },
+    discountAmountPaise: { type: Number, required: true },
+    finalAmountPaise: { type: Number, required: true },
+    status: { type: String, enum: ['redeemed', 'voided'], default: 'redeemed' },
+    redeemedAt: isoString,
+    createdAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+// Per-customer usage counters — atomic guard for perCustomerUsageLimit under
+// concurrent redemptions (check-then-insert on redemptions alone is racy).
+const SaasCouponCustomerUsageSchema = new Schema(
+  {
+    _id: str,
+    couponId: { type: String, required: true },
+    vendorId: { type: String, required: true },
+    count: { type: Number, default: 0 },
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+SaasCouponCustomerUsageSchema.index({ couponId: 1, vendorId: 1 }, { unique: true });
+export const SaasCouponCustomerUsageModel = model(
+  'SaasCouponCustomerUsage',
+  SaasCouponCustomerUsageSchema,
+  'saasCouponCustomerUsage'
+);
+
+// One coupon redemption per subscription — duplicate-application guard.
+SaasCouponRedemptionSchema.index({ subscriptionId: 1 }, { unique: true });
+SaasCouponRedemptionSchema.index({ couponId: 1, vendorId: 1 });
+SaasCouponRedemptionSchema.index({ vendorId: 1, createdAt: -1 });
+export const SaasCouponRedemptionModel = model(
+  'SaasCouponRedemption',
+  SaasCouponRedemptionSchema,
+  'saasCouponRedemptions'
+);
+
+// =========================================================================
+// SAAS SUBSCRIPTION PAYMENT LEDGER (Module 9.8)
+// Completely separate from restaurant `payments` — only `status:'paid'`
+// records count as collected revenue. Integer paise throughout.
+// =========================================================================
+const SaasSubscriptionPaymentSchema = new Schema(
+  {
+    _id: str,
+    vendorId: { type: String, required: true, index: true },
+    subscriptionId: { type: String, required: true, index: true },
+    quotationId: str,
+    amountPaise: { type: Number, required: true }, // integer paise, > 0
+    currency: { type: String, default: 'INR' },
+    paymentMethod: { type: String, enum: ['cash', 'upi', 'bank_transfer', 'card', 'other'], default: 'other' },
+    paymentReference: str,
+    status: { type: String, enum: ['pending', 'paid', 'failed', 'refunded', 'voided'], default: 'pending', index: true },
+    paymentDate: isoString, // admin-declared billing date; effective date fallback below
+    confirmedAt: isoString,
+    confirmedBy: str,
+    refundedAt: isoString,
+    refundedBy: str,
+    notes: str,
+    idempotencyKey: { type: String, required: true },
+    createdBy: str,
+    /** Audit trail: [{action, actorId, at, note?}] — create/confirm/fail/refund/void. */
+    events: { type: [Schema.Types.Mixed], default: [] },
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+// Duplicate-payment guard.
+SaasSubscriptionPaymentSchema.index({ idempotencyKey: 1 }, { unique: true });
+SaasSubscriptionPaymentSchema.index({ vendorId: 1, createdAt: -1 });
+SaasSubscriptionPaymentSchema.index({ status: 1, paymentDate: 1 });
+SaasSubscriptionPaymentSchema.index({ subscriptionId: 1, status: 1 });
+SaasSubscriptionPaymentSchema.index({ createdAt: -1 });
+export const SaasSubscriptionPaymentModel = model(
+  'SaasSubscriptionPayment',
+  SaasSubscriptionPaymentSchema,
+  'saasSubscriptionPayments'
+);
 
 export type AnyModel = mongoose.Model<unknown>;

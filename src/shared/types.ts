@@ -228,6 +228,13 @@ export interface Vendor {
   loginEmail: string;
   loginUsername: string;
   passwordHash?: string;
+  /**
+   * SaaS lifecycle marker. When true the vendor MUST hold a subscription —
+   * a missing subscription resolves to restricted access, never grandfathered.
+   * Legacy vendors (created before SaaS billing) leave this unset/false and
+   * keep grandfathered full access until an admin assigns a plan.
+   */
+  requiresSubscription?: boolean;
   entitlements: VendorEntitlements;
   settings: VendorSettings;
   createdAt: string;
@@ -461,6 +468,7 @@ export interface PlatformSettings {
   seo?: SeoConfig;
   specialOffers?: SpecialOffer[];
   offerPopup?: OfferPopupConfig;
+  saas?: SaasSettings;
   updatedAt: string;
 }
 
@@ -709,3 +717,497 @@ export interface WsEvent {
   payload: unknown;
 }
 
+
+// =========================================================================
+// SAAS: SUBSCRIPTION PLANS, FEATURES, PRICING & DEMO ENQUIRIES
+// =========================================================================
+export type BillingInterval = 'monthly' | 'quarterly' | 'half_yearly' | 'annual' | 'one_time';
+
+export type SubscriptionStatus = 'trial' | 'active' | 'expired' | 'suspended' | 'cancelled';
+export type SubscriptionPaymentStatus = 'unpaid' | 'paid' | 'trial' | 'manual';
+
+export type FeatureCategoryKey =
+  | 'customer_experience'
+  | 'restaurant_management'
+  | 'business_management'
+  | 'marketing';
+
+export const FEATURE_CATEGORIES: { key: FeatureCategoryKey; label: string }[] = [
+  { key: 'customer_experience', label: 'Customer Experience' },
+  { key: 'restaurant_management', label: 'Restaurant Management' },
+  { key: 'business_management', label: 'Business Management' },
+  { key: 'marketing', label: 'Marketing' },
+];
+
+/** A reusable, admin-managed feature that can be assigned to plans. */
+export interface FeatureDefinition {
+  id: string;
+  key: string; // stable machine key e.g. 'qr_menu', 'pos_billing'
+  name: string;
+  description: string;
+  category: FeatureCategoryKey;
+  /** Sidebar module this feature gates, if any. */
+  module?: SidebarModuleKey;
+  /** Entitlement flag this feature maps to (whatsappAlerts/emailAlerts). */
+  entitlementKey?: 'whatsappAlerts' | 'emailAlerts';
+  /** Numeric usage limit this feature controls, if any. */
+  limitKey?: string; // e.g. 'tables', 'staff_users', 'menu_items', 'branches', 'restaurants'
+  implemented: boolean; // true = exists in app today; false = planned
+  active: boolean;
+  displayOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Per-plan assignment of a feature: enabled flag + optional numeric limit. */
+export interface PlanFeatureAssignment {
+  featureId: string;
+  enabled: boolean;
+  /** number = max allowed, 'unlimited' = no cap, undefined = inherit/default off. */
+  limit?: number | 'unlimited';
+  description?: string; // optional custom wording shown on pricing card
+}
+
+export interface SubscriptionPlanPricing {
+  monthly?: number;
+  quarterly?: number;
+  half_yearly?: number;
+  annual?: number;
+  one_time?: number;
+}
+
+export interface SubscriptionPlan {
+  id: string;
+  code: string; // stable slug e.g. 'starter'
+  name: string;
+  description: string;
+  badge?: string;
+  ctaText?: string;
+  recommended?: boolean;
+  currency: string; // ISO-ish code, INR default
+  prices: SubscriptionPlanPricing; // discounted prices in major units (rupees)
+  originalPrices?: SubscriptionPlanPricing; // pre-discount prices
+  discountPercent?: number;
+  setupFee?: number;
+  freeTrialDays?: number;
+  customQuote?: boolean; // "Contact sales" style plan
+  active: boolean; // can be assigned to vendors
+  archived?: boolean;
+  publiclyVisible: boolean; // shown on landing page
+  showPricingCard?: boolean; // per-card visibility toggle on landing page
+  displayOrder: number;
+  features: PlanFeatureAssignment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---- Pricing & landing-page display settings (stored in platformSettings.saas) ----
+export interface PricingVisibilitySettings {
+  showPricingSection: boolean;
+  showPackagePrices: boolean;
+  showBillingIntervalSelector: boolean;
+  showFeatureComparisonTable: boolean;
+  showSetupFees: boolean;
+  showDiscounts: boolean;
+  showFreeDemoCta: boolean;
+  /** Per-plan public card visibility override: planId -> boolean */
+  hiddenPlanIds: string[];
+}
+
+export interface DemoCtaPlacements {
+  hero: boolean;
+  navbar: boolean;
+  pricing: boolean;
+  packageCards: boolean;
+  footer: boolean;
+  contact: boolean;
+}
+
+export interface LandingPageContentSettings {
+  pricingTitle: string;
+  pricingSubtitle: string;
+  pricingDescription: string;
+  pricingCtaText: string;
+  demoCtaText: string;
+  recommendedLabel: string;
+  contactSalesText: string;
+  trialAnnouncement: string;
+  demoCtaPlacements: DemoCtaPlacements;
+}
+
+/** Per-reminder toggles for automated demo expiry notifications (Module 9.2). */
+export interface DemoReminderSettings {
+  /** Notify 3 days before demo expiry. */
+  enabled3d: boolean;
+  /** Notify 1 day before demo expiry. */
+  enabled1d: boolean;
+  /** Notify when the demo expires. */
+  enabledExpiry: boolean;
+}
+
+/** Renewal reminder configuration (Module 9.3). */
+export interface RenewalReminderSettings {
+  /** Master switch for all subscription renewal reminders. */
+  enabled: boolean;
+  remind7d: boolean;
+  remind3d: boolean;
+  remind1d: boolean;
+  /** Notify on the renewal/expiry date itself. */
+  onExpiry: boolean;
+  channels: {
+    inApp: boolean;
+    email: boolean;
+    whatsapp: boolean;
+  };
+}
+
+/** Intelligent upgrade-suggestion configuration (Module 9.5). */
+export interface UpgradeSuggestionSettings {
+  enabled: boolean;
+  /** Usage percentage of a plan limit that triggers a suggestion (default 80). */
+  thresholdPercent: number;
+  ruleLimitThreshold: boolean;
+  ruleFeatureLocked: boolean;
+  /** Sustained-usage variant of the limit rule. */
+  ruleConsistentUsage: boolean;
+  /** Days of sustained usage required for the consistent-usage rule. */
+  consistentDays: number;
+  /** Optional admin-wide suffix/message appended to suggestions. */
+  customMessage: string;
+}
+
+export interface SaasSettings {
+  pricing: PricingVisibilitySettings;
+  landing: LandingPageContentSettings;
+  /** Default demo account access duration in days. */
+  demoAccessDays: number;
+  /** Reminder toggles for automated demo expiry management. */
+  demoReminders: DemoReminderSettings;
+  /** Reminder toggles for subscription renewal management. */
+  renewalReminders: RenewalReminderSettings;
+  /** Intelligent plan upgrade suggestion rules. */
+  upgradeSuggestions: UpgradeSuggestionSettings;
+  /** Plan automatically assigned as a trial to newly created vendors. */
+  defaultPlanId?: string;
+}
+
+/** Persistent upgrade recommendation record (Module 9.5). */
+export interface PlanRecommendation {
+  id: string;
+  vendorId: string;
+  currentPlanId?: string;
+  suggestedPlanId: string;
+  triggerType: 'limit_threshold' | 'limit_consistent' | 'feature_locked';
+  featureKey?: string;
+  limitKey?: string;
+  usage?: number;
+  limit?: number | 'unlimited';
+  percent?: number;
+  message: string;
+  status: 'active' | 'dismissed' | 'accepted' | 'expired';
+  /** Enriched by list endpoints (not stored). */
+  vendorName?: string;
+  currentPlanName?: string;
+  suggestedPlanName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** SaaS notification record (platform-scoped, delivery-status tracked). */
+export interface SaasNotification {
+  id: string;
+  kind: string;
+  vendorId?: string;
+  subscriptionId?: string;
+  enquiryId?: string;
+  channel: 'in_app' | 'email' | 'whatsapp';
+  status: 'queued' | 'sent' | 'failed' | 'skipped';
+  scheduledFor?: string;
+  sentAt?: string;
+  error?: string;
+  reason?: string;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** Admin view of a demo subscription (Module 9.2 demo management). */
+export interface DemoSubscriptionInfo {
+  subscription: VendorSubscription;
+  vendorName?: string;
+  vendorSlug?: string;
+  enquiryId?: string;
+  effectiveStatus: SubscriptionStatus;
+  daysRemaining?: number;
+  expired: boolean;
+}
+
+// ---- Public pricing payload (GET /api/public/pricing) ----
+export interface PublicPlanFeature {
+  key: string;
+  name: string;
+  description?: string;
+  category: string;
+  enabled: boolean;
+  limit?: number | 'unlimited';
+  implemented: boolean;
+}
+
+export interface PublicPricingPlan {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  badge?: string;
+  ctaText?: string;
+  recommended?: boolean;
+  currency: string;
+  prices: SubscriptionPlanPricing;
+  originalPrices?: SubscriptionPlanPricing;
+  discountPercent?: number;
+  setupFee?: number;
+  freeTrialDays?: number;
+  customQuote?: boolean;
+  features: PublicPlanFeature[];
+}
+
+export interface PublicPricingPayload {
+  pricing: PricingVisibilitySettings;
+  landing: LandingPageContentSettings;
+  demoAccessDays: number;
+  plans: PublicPricingPlan[];
+}
+
+/** Subscription summary embedded in /api/vendor/bootstrap. */
+export interface VendorSubscriptionSummary {
+  mode: 'grandfathered' | 'plan' | 'restricted';
+  status: SubscriptionStatus | 'none';
+  planId?: string;
+  planName?: string;
+  isTrial: boolean;
+  isDemo: boolean;
+  daysRemaining?: number;
+  currentPeriodEnd?: string;
+  trialEndsAt?: string;
+  demoExpiresAt?: string;
+  billingInterval?: BillingInterval;
+  limits: Record<string, number | 'unlimited'>;
+  usage: {
+    tables: number;
+    staff_users: number;
+    menu_items: number;
+    branches: number;
+    restaurants: number;
+  };
+}
+
+// ---- Demo enquiries ----
+export type DemoEnquiryStatus =
+  | 'new'
+  | 'contacted'
+  | 'demo_scheduled'
+  | 'demo_completed'
+  | 'converted'
+  | 'not_interested'
+  | 'rejected';
+
+/** Structured lead acquisition channel (Phase 9.1). */
+export type LeadSource = 'website' | 'phone' | 'whatsapp' | 'referral' | 'social_media' | 'other';
+
+export const LEAD_SOURCES: { key: LeadSource; label: string }[] = [
+  { key: 'website', label: 'Website' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'whatsapp', label: 'WhatsApp' },
+  { key: 'referral', label: 'Referral' },
+  { key: 'social_media', label: 'Social Media' },
+  { key: 'other', label: 'Other' },
+];
+
+export interface DemoEnquiry {
+  id: string;
+  name: string;
+  restaurantName: string;
+  phone: string;
+  email: string;
+  restaurantType?: string;
+  tableCount?: number;
+  city?: string;
+  preferredDemoDate?: string;
+  preferredContactMethod?: 'phone' | 'email' | 'whatsapp';
+  currentSystem?: string;
+  selectedPlanId?: string;
+  message?: string;
+  status: DemoEnquiryStatus;
+  priority: 'low' | 'normal' | 'high';
+  adminNotes?: string;
+  assignedTo?: string; // super admin user id
+  statusHistory: { status: DemoEnquiryStatus; at: string; by?: string; note?: string }[];
+  source: string; // e.g. 'landing_page', 'pricing_card', 'manual_entry'
+  leadSource?: LeadSource;
+  demoVendorId?: string; // set when provisioned
+  convertedSubscriptionId?: string;
+  convertedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---- Vendor subscriptions ----
+export interface VendorSubscription {
+  id: string;
+  vendorId: string;
+  planId?: string; // undefined = custom/manual (grandfathered or bespoke)
+  planCode?: string;
+  status: SubscriptionStatus;
+  billingInterval?: BillingInterval;
+  paymentStatus: SubscriptionPaymentStatus;
+  isTrial: boolean;
+  isDemo?: boolean;
+  demoExpiresAt?: string;
+  trialEndsAt?: string;
+  currentPeriodStart?: string;
+  currentPeriodEnd?: string;
+  /** Per-vendor limit overrides: limitKey -> number | 'unlimited' */
+  limitOverrides?: Record<string, number | 'unlimited'>;
+  /** Per-vendor feature overrides from accepted quotations (Module 9.6). */
+  featureOverrides?: Record<string, { enabled?: boolean; limit?: number | 'unlimited' }>;
+  /** SaaS coupon applied at assignment (Module 9.7). */
+  couponId?: string;
+  couponCode?: string;
+  couponDiscountPaise?: number;
+  originalAmountPaise?: number;
+  finalAmountPaise?: number;
+  /** Recurring per-interval charge in integer paise (post-discount, excl. one-time fees). Module 9.8. */
+  recurringAmountPaise?: number;
+  adminNotes?: string;
+  assignedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---- SaaS subscription payment ledger (Module 9.8) ----
+/** Only status 'paid' counts as collected revenue. Integer paise throughout. */
+export type SaasPaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded' | 'voided';
+export type SaasPaymentMethod = 'cash' | 'upi' | 'bank_transfer' | 'card' | 'other';
+
+export interface SaasSubscriptionPayment {
+  id: string;
+  vendorId: string;
+  subscriptionId: string;
+  quotationId?: string;
+  amountPaise: number;
+  currency: string;
+  paymentMethod: SaasPaymentMethod;
+  paymentReference?: string;
+  status: SaasPaymentStatus;
+  paymentDate?: string;
+  confirmedAt?: string;
+  confirmedBy?: string;
+  refundedAt?: string;
+  refundedBy?: string;
+  notes?: string;
+  idempotencyKey: string;
+  createdBy?: string;
+  events: { action: string; actorId?: string; at: string; note?: string }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---- Quotations (Module 9.6 — custom enterprise sales) ----
+/** All monetary fields are integer paise. Never floats. */
+export interface QuotationCustomFeature {
+  featureKey: string;
+  enabled: boolean;
+  limit?: number | 'unlimited';
+}
+
+export interface QuotationCustomLimit {
+  limitKey: string;
+  limit: number | 'unlimited';
+}
+
+export interface QuotationTotals {
+  baseAmountPaise: number;
+  discountAmountPaise: number;
+  setupFeePaise: number;
+  serviceChargesPaise: number;
+  taxAmountPaise: number;
+  finalAmountPaise: number;
+}
+
+export interface QuotationInput {
+  enquiryId?: string;
+  vendorId?: string;
+  clientName: string;
+  companyName?: string;
+  email?: string;
+  phone?: string;
+  basePlanId?: string;
+  billingInterval?: BillingInterval;
+  /** Optional override of the plan's interval price, in paise. */
+  customBaseAmountPaise?: number;
+  customFeatures?: QuotationCustomFeature[];
+  customLimits?: QuotationCustomLimit[];
+  setupFeePaise?: number;
+  discountType?: 'none' | 'fixed' | 'percent';
+  /** Paise when fixed, whole percent (0-100) when percent. */
+  discountValue?: number;
+  serviceChargePercent?: number;
+  taxRatePercent?: number;
+  validDays?: number;
+  validUntil?: string;
+  termsAndConditions?: string;
+  notes?: string;
+}
+
+export interface Quotation extends QuotationInput {
+  id: string;
+  quotationNumber: string;
+  status: 'draft' | 'sent' | 'accepted' | 'rejected' | 'expired' | 'converted';
+  currency: string;
+  totals: QuotationTotals;
+  /** Frozen copy of inputs+totals captured on acceptance. */
+  acceptedSnapshot?: Record<string, unknown>;
+  createdBy?: string;
+  sentAt?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  rejectedAt?: string;
+  convertedAt?: string;
+  convertedSubscriptionId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Enriched quotation row for admin lists. */
+export interface QuotationRow extends Quotation {
+  vendorName?: string;
+  planName?: string;
+  enquiryName?: string;
+}
+
+export interface SubscriptionHistoryEntry {
+  id: string;
+  vendorId: string;
+  action: string; // 'created' | 'plan_changed' | 'extended' | 'activated' | 'suspended' | 'cancelled' | 'expired' | 'demo_provisioned' | 'converted'
+  fromPlanId?: string;
+  toPlanId?: string;
+  actorId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+/** Resolved entitlement view used by admin + vendor bootstrap. */
+export interface EffectiveEntitlements {
+  /** 'grandfathered' = no subscription record (legacy full access) */
+  mode: 'grandfathered' | 'plan' | 'restricted';
+  planId?: string;
+  planName?: string;
+  status: SubscriptionStatus | 'none';
+  daysRemaining?: number;
+  isTrial: boolean;
+  isDemo: boolean;
+  sidebarModules: Record<SidebarModuleKey, boolean>;
+  /** Plan-gated alert channels (ANDed with vendor-level toggles). */
+  alertChannels: { whatsapp: boolean; email: boolean };
+  limits: Record<string, number | 'unlimited'>; // 'unlimited' or absent = uncapped
+  features: Record<string, { enabled: boolean; limit?: number | 'unlimited'; description?: string }>;
+}

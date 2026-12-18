@@ -11,6 +11,7 @@ import type {
   NotificationTemplate,
   Order,
   Vendor,
+  VendorSubscriptionSummary,
 } from '../shared/types';
 
 export interface OrderAlertEvent {
@@ -20,6 +21,7 @@ export interface OrderAlertEvent {
 
 interface VendorWorkspaceValue {
   vendor: Vendor | null;
+  subscription: VendorSubscriptionSummary | null;
   tables: DiningTable[];
   menuItems: MenuItem[];
   orders: Order[];
@@ -120,6 +122,7 @@ function playChime(force = false): void {
 export function VendorWorkspaceProvider({ children }: { children: React.ReactNode }) {
   const { user, vendor: authVendor, setVendorState, apiFetch, token } = useAuth();
   const [vendor, setVendor] = useState<Vendor | null>(authVendor);
+  const [subscription, setSubscription] = useState<VendorSubscriptionSummary | null>(null);
   const [tables, setTables] = useState<DiningTable[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -275,9 +278,11 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
         templates: NotificationTemplate[];
         logs: NotificationLog[];
         campaigns: Campaign[];
+        subscription?: VendorSubscriptionSummary;
       }>('/api/vendor/bootstrap');
       setVendor(data.vendor);
       setVendorState(data.vendor);
+      setSubscription(data.subscription || null);
       setTables(data.tables);
       setMenuItems(data.menuItems);
       setOrders(data.orders.slice(0, MAX_ORDERS_IN_MEMORY));
@@ -400,6 +405,7 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
   const value = useMemo<VendorWorkspaceValue>(
     () => ({
       vendor,
+      subscription,
       tables,
       menuItems,
       orders,
@@ -418,6 +424,7 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
     }),
     [
       vendor,
+      subscription,
       tables,
       menuItems,
       orders,

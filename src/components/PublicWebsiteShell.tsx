@@ -1,6 +1,7 @@
 import { Suspense, lazy, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  CalendarCheck,
   Globe,
   Info,
   Instagram,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { useDemoCtaEnabled, useDemoEnquiry } from '../context/DemoEnquiryContext';
 import { usePlatform } from '../context/PlatformContext';
 
 const QrScannerModal = lazy(() =>
@@ -29,7 +31,10 @@ interface PublicWebsiteNavbarProps {
 }
 
 export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps) {
-  const { platform } = usePlatform();
+  const { platform, saasPublic } = usePlatform();
+  const { openDemoEnquiry } = useDemoEnquiry();
+  const demoNavEnabled = useDemoCtaEnabled('navbar');
+  const demoCtaText = saasPublic?.landing.demoCtaText || 'Get Free Demo';
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -124,6 +129,19 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
           >
             <Search className="w-4 h-4" />
           </button>
+          {demoNavEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                openDemoEnquiry({ source: 'navbar' });
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--tc-primary)] hover:brightness-110 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm shadow-orange-500/25"
+            >
+              <CalendarCheck className="w-3.5 h-3.5" />
+              {demoCtaText}
+            </button>
+          )}
           {/* <Link
             to="/login"
             onClick={() => setMobileMenuOpen(false)}
@@ -177,6 +195,19 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
             <QrCode className="w-4 h-4 text-[var(--tc-primary)]" />
             <span>Scan Table QR</span>
           </button>
+          {demoNavEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                openDemoEnquiry({ source: 'navbar_mobile' });
+              }}
+              className="w-full px-3 py-2.5 rounded-xl text-sm font-semibold text-left text-white bg-[var(--tc-primary)] hover:brightness-110 flex items-center gap-2 cursor-pointer"
+            >
+              <CalendarCheck className="w-4 h-4" />
+              <span>{demoCtaText}</span>
+            </button>
+          )}
           <div className="pt-2 mt-2 border-t border-white/10 grid grid-cols-2 gap-2">
             <Link
               to="/vendor/login"
@@ -205,7 +236,10 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
 }
 
 export function PublicWebsiteFooter() {
-  const { platform } = usePlatform();
+  const { platform, saasPublic } = usePlatform();
+  const { openDemoEnquiry } = useDemoEnquiry();
+  const demoFooterEnabled = useDemoCtaEnabled('footer');
+  const demoCtaText = saasPublic?.landing.demoCtaText || 'Get Free Demo';
 
   return (
     <footer className="bg-[#141416] text-stone-300 py-10 sm:py-12 mb-14 md:mb-0 overflow-x-clip w-full">
@@ -228,6 +262,16 @@ export function PublicWebsiteFooter() {
             <p className="text-xs text-stone-400 leading-relaxed max-w-xs">
               {platform.tagline}
             </p>
+            {demoFooterEnabled && (
+              <button
+                type="button"
+                onClick={() => openDemoEnquiry({ source: 'footer' })}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--tc-primary)] hover:brightness-110 text-white text-xs font-bold cursor-pointer transition-all"
+              >
+                <CalendarCheck className="w-4 h-4" />
+                {demoCtaText}
+              </button>
+            )}
           </div>
 
           {/* Col 2: Contact Us + Social */}

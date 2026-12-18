@@ -1,101 +1,329 @@
-| Tier | Price/vendor/month | What's included |
-|---|---|---|
-| **Starter** | ₹999–₹1,499 | QR menu, table ordering, basic orders/bills, 1 staff login |
-| **Growth** (most popular) | ₹2,499–₹4,999 | + CRM, WhatsApp/email alerts, campaigns, reports, multiple staff roles |
-| **Pro/Enterprise** | ₹6,000–₹9,999 | + multi-outlet, priority support, custom domain, API access |
+# PHASE 9: Advanced SaaS Business Management Features
 
-# Production-Safe MongoDB Database Migration – Table Craft
+Implement the following additional features to make the platform a complete commercial SaaS solution.
 
-I have an existing Table Craft restaurant SaaS/POS application running in production using MongoDB Atlas.
+IMPORTANT: Integrate these features with the existing subscription, vendor, demo enquiry and Super Admin systems. Do not create duplicate modules or unnecessary database structures.
 
-I want to migrate my existing database from its current structure into a scalable, normalized, multi-tenant MongoDB collection architecture.
+## 9.1 Lead-to-Customer Conversion Management
 
-**CRITICAL: Do not delete, overwrite, reset, or lose any existing production data.**
+Create a complete lead conversion workflow.
 
-### Phase 1 – Audit Existing Architecture
-- Inspect all existing MongoDB schemas, collections, models, controllers, services, and API endpoints.
-- Identify every existing data relationship.
-- Identify embedded arrays and nested documents.
-- Identify all references between vendors, users, tables, menu items, orders, bills, customers, payments, and other records.
-- Document the current database structure and application dependencies.
-- Do not modify production data or existing application behavior.
+Features:
+- Track every demo enquiry from submission to conversion.
+- Maintain enquiry status and follow-up history.
+- Allow admins to convert an enquiry into a vendor account.
+- Assign a subscription package during conversion.
+- Select subscription billing interval.
+- Configure setup fees and custom discounts.
+- Record conversion date and assigned sales representative.
+- Maintain lead source information.
+- Track conversion success and failure.
 
-### Phase 2 – Design New Database Structure
+Dashboard metrics:
+- Total leads.
+- New enquiries.
+- Contacted leads.
+- Demos scheduled.
+- Demos completed.
+- Converted customers.
+- Conversion percentage.
 
-Prepare a normalized collection architecture covering:
+Prevent duplicate vendor creation when converting an enquiry.
 
-- platformSettings
-- vendors
-- users
-- roles
-- tables
-- menuCategories
-- menuItems
-- orders
-- bills
-- payments
-- customers
-- reviews
-- offers
-- campaigns
-- notificationTemplates
-- notificationLogs
-- auditLogs
-- subscriptions
+## 9.2 Automated Demo Expiry Management
 
-Every tenant-specific record must have a properly indexed vendorId.
+Implement automated demo account expiration.
 
-Preserve historical order item snapshots, billing information, customer relationships, and vendor ownership.
+Features:
+- Configure demo duration globally.
+- Allow custom demo duration per enquiry or vendor.
+- Set start date and expiration date.
+- Display remaining demo days in the vendor dashboard.
+- Send demo expiry notifications.
+- Automatically restrict demo access after expiration.
+- Allow admins to extend demo access.
+- Allow conversion from demo to paid subscription.
+- Maintain demo history.
 
-### Phase 3 – Migration Script
-Create a separate, reusable migration script that:
+Provide configurable notification intervals, such as:
+- 3 days before expiry.
+- 1 day before expiry.
+- On expiration.
 
-- Reads existing production data without modifying the original records.
-- Migrates records into the new collections.
-- Preserves existing MongoDB ObjectIds wherever practical.
-- Maps relationships correctly.
-- Prevents duplicate records when the migration is rerun.
-- Converts dates and monetary fields safely.
-- Maintains historical order and bill information.
-- Reports successful, skipped, and failed records.
-- Supports dry-run mode.
-- Supports migration checkpoints and safe retry.
+Ensure expiry is enforced by the backend, not only by frontend UI restrictions.
 
-### Phase 4 – Validation
-Before switching the application, verify:
+Use reliable scheduled processing compatible with the Vercel deployment architecture. Do not depend on an in-memory timer that stops when a serverless function shuts down.
 
-- Existing vendor count.
-- User and role counts.
-- Menu category and product counts.
-- Table counts.
-- Order and bill counts.
-- Payment records and totals.
-- Customer records.
-- Relationships and vendor ownership.
-- No duplicate or missing records.
-- No unexpected changes to historical totals.
+## 9.3 Subscription Renewal Reminder System
 
-Generate a detailed migration report.
+Create an automated subscription renewal notification system.
 
-### Phase 5 – Production Cutover
-Prepare a controlled cutover plan:
+Features:
+- Track subscription expiry dates.
+- Configure renewal reminder intervals.
+- Notify vendors before subscription expiry.
+- Display renewal notifications in the vendor dashboard.
+- Allow admins to view upcoming renewals.
+- Track notification delivery status.
+- Maintain renewal history.
 
-- Take a fresh backup.
-- Synchronize records created or modified during migration.
-- Prevent missed writes during final synchronization.
-- Switch application models and APIs to the new structure.
-- Test all customer, vendor, POS, billing, and Super Admin workflows.
-- Monitor errors and database performance.
-- Keep the old structure available for rollback until the new system is verified.
+Default reminder intervals:
+- 7 days before expiry.
+- 3 days before expiry.
+- 1 day before expiry.
+- On expiry.
 
-### Strict Rules
-1. Never delete existing collections during migration.
-2. Never drop the original production database.
-3. Never reset existing IDs or business records.
-4. Never modify production data during the initial audit.
-5. Do not break existing APIs or application functionality.
-6. Do not switch production traffic until validation succeeds.
-7. Never hardcode production credentials.
-8. Clearly separate development, staging, and production database configurations.
+Support configurable notification channels:
+- Email.
+- WhatsApp, if an integration is configured.
+- In-app notifications.
 
-**First deliver the database audit, proposed schema, migration mapping, and migration plan. Do not execute the migration or change production code until I approve the plan.**
+Add admin settings to enable or disable each channel.
+
+Do not claim a notification was delivered unless the provider confirms successful delivery.
+
+## 9.4 Feature Usage Tracking & Analytics
+
+Build a feature usage tracking system to understand how vendors use the platform.
+
+Track relevant events such as:
+- Menu management usage.
+- Product creation and updates.
+- QR table scans.
+- Orders received.
+- Coupon usage.
+- KDS activity.
+- POS and billing activity.
+- Customer management usage.
+- Analytics dashboard visits.
+
+Admin dashboard should display:
+- Most-used features.
+- Least-used features.
+- Active vendors.
+- Inactive vendors.
+- Feature usage by subscription plan.
+- Vendor activity history.
+- Usage trends over time.
+
+Use efficient event aggregation and avoid excessive database writes.
+
+Do not store sensitive customer information or unnecessary personal data in usage events.
+
+Allow admins to define usage metrics and time ranges.
+
+## 9.5 Intelligent Plan Upgrade Suggestions
+
+Create a subscription upgrade recommendation system.
+
+Examples:
+- A vendor approaching their table limit receives an upgrade suggestion.
+- A vendor reaching a product limit receives a relevant notification.
+- A vendor trying to access a restricted feature sees the available upgrade option.
+- A vendor using the Starter package frequently can receive a Growth package recommendation.
+
+Features:
+- Configure usage thresholds.
+- Configure upgrade recommendation messages.
+- Map restricted features to eligible packages.
+- Display recommended packages in the vendor dashboard.
+- Add an Upgrade Plan CTA.
+- Allow admins to customize upgrade messages.
+
+Do not automatically upgrade subscriptions or charge customers.
+
+Upgrade recommendations must be based on actual plan limits and available features.
+
+## 9.6 Custom Quotations & Enterprise Sales
+
+Build a quotation management module for custom subscription packages.
+
+Admin should be able to:
+- Create quotations for individual restaurants.
+- Select existing packages as a starting point.
+- Customize included features.
+- Configure custom pricing.
+- Add one-time setup charges.
+- Apply discounts.
+- Configure billing intervals.
+- Set quotation validity.
+- Add terms and conditions.
+- Add additional service charges.
+- Generate professional PDF quotations.
+
+Quotation statuses:
+- Draft.
+- Sent.
+- Viewed, if viewing can be reliably tracked.
+- Accepted.
+- Rejected.
+- Expired.
+
+Each quotation should have:
+- Unique quotation number.
+- Restaurant/customer details.
+- Selected services and features.
+- Pricing breakdown.
+- Taxes where applicable.
+- Final payable amount.
+- Validity date.
+- Notes and terms.
+
+Allow admins to convert an accepted quotation into a vendor subscription.
+
+Preserve quotation history and agreed pricing.
+
+## 9.7 Subscription Coupon & Promotional Discount System
+
+Create a dedicated subscription coupon management module.
+
+Admin should be able to:
+- Create coupon codes.
+- Edit and deactivate coupons.
+- Set percentage discounts.
+- Set fixed-amount discounts.
+- Configure start and expiry dates.
+- Configure minimum subscription amount.
+- Set maximum discount amount.
+- Limit total coupon usage.
+- Limit usage per customer.
+- Restrict coupons to selected packages.
+- Restrict coupons to selected billing intervals.
+- Configure first-time customer eligibility.
+
+Example coupon types:
+- WELCOME10 – 10% discount.
+- ANNUAL20 – 20% discount on eligible annual subscriptions.
+- FLAT500 – ₹500 discount.
+
+Requirements:
+- Validate coupons on the backend.
+- Prevent expired and invalid coupon usage.
+- Prevent duplicate redemption where prohibited.
+- Track coupon usage history.
+- Show original price, discount and final price.
+- Ensure discounts cannot produce unintended negative amounts.
+- Support coupon validation before checkout.
+
+Keep subscription coupons separate from restaurant food-order coupons. Do not mix the two systems.
+
+Do not implement fake payment processing. Connect coupon validation to actual subscription billing only when a supported payment flow exists.
+
+## 9.8 SaaS Revenue Dashboard & MRR Analytics
+
+Create a dedicated Revenue & Business Analytics section in the Super Admin dashboard.
+
+Display important SaaS business metrics:
+
+**Revenue Metrics**
+- Total revenue.
+- Monthly Recurring Revenue (MRR).
+- Annual Recurring Revenue (ARR).
+- Active subscriptions.
+- Trial subscriptions.
+- Expired subscriptions.
+- Cancelled subscriptions.
+- Outstanding payments, if payment tracking exists.
+
+**Subscription Analytics**
+- Monthly new subscriptions.
+- Subscription renewals.
+- Upgrades.
+- Downgrades.
+- Cancellations.
+- Revenue by subscription package.
+- Revenue by billing interval.
+
+**Business Growth**
+- New restaurant registrations.
+- Demo-to-paid conversion rate.
+- Monthly customer growth.
+- Subscription retention.
+- Customer churn rate.
+- Average revenue per account.
+
+**Charts and Reports**
+- Monthly revenue chart.
+- Subscription growth chart.
+- Plan distribution chart.
+- Monthly conversion chart.
+- Revenue by package chart.
+
+Filters:
+- Today.
+- Last 7 days.
+- Last 30 days.
+- Last 3 months.
+- Last 6 months.
+- This year.
+- Custom date range.
+
+Allow CSV export for business reports.
+
+IMPORTANT REVENUE CALCULATION RULES:
+
+- Clearly distinguish collected revenue from projected recurring revenue.
+- Calculate MRR using normalized recurring subscription values.
+- Exclude one-time setup fees from MRR.
+- Do not treat unpaid invoices or unconfirmed payments as collected revenue.
+- Do not count annual subscription payments as a full month's revenue.
+- Avoid double-counting renewals and subscription upgrades.
+- Clearly distinguish subscription revenue from other service revenue.
+
+If actual payment transaction data is unavailable, label revenue figures as estimates or subscription value rather than collected revenue.
+
+---
+
+# PHASE 10: Unified SaaS Business Operations
+
+Integrate all new features into one consistent Super Admin experience.
+
+Create a unified SaaS business overview showing:
+
+1. Total restaurant leads.
+2. Demo enquiries.
+3. Active demo accounts.
+4. Converted customers.
+5. Active paid subscriptions.
+6. Upcoming subscription renewals.
+7. Expired subscriptions.
+8. Monthly Recurring Revenue.
+9. Revenue growth.
+10. Most popular subscription package.
+
+Create cross-module workflows:
+
+**Lead → Demo → Quotation → Subscription → Renewal**
+
+The workflow should support:
+
+1. Visitor submits a demo enquiry.
+2. Admin reviews the enquiry.
+3. Admin schedules and conducts a demo.
+4. Admin creates a custom quotation if needed.
+5. Admin converts the lead into a vendor account.
+6. Admin assigns a subscription.
+7. Vendor receives access to entitled features.
+8. System tracks subscription expiry and renewal.
+9. Admin monitors revenue and customer activity.
+
+Ensure all transitions are traceable through appropriate history records.
+
+## FINAL ACCEPTANCE CRITERIA
+
+Before marking these features complete:
+
+- Verify lead conversion without duplicate accounts.
+- Verify demo expiration and extension.
+- Verify subscription renewal notifications.
+- Verify feature usage aggregation.
+- Verify upgrade recommendations against actual plan limits.
+- Verify quotation PDF generation and acceptance workflow.
+- Verify coupon validation and usage limits.
+- Verify MRR and ARR calculations.
+- Verify revenue is not overstated by unpaid transactions.
+- Verify permissions and tenant isolation.
+- Verify all scheduled jobs work in the production deployment environment.
+- Verify existing restaurant operations remain unaffected.
+
+Provide a separate implementation report for all eight additional features, including database changes, APIs, frontend components, tests and deployment requirements.

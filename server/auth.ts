@@ -7,6 +7,7 @@ import {
   type SidebarModuleKey,
 } from '../src/shared/types.js';
 import { getVendorById, getVendorRoleById, getVendorUserById } from './store.js';
+import { getEffectiveSidebarModules } from './saas.js';
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -131,7 +132,8 @@ export function requireVendorModule(moduleKey: SidebarModuleKey) {
           return;
         }
       }
-      if (!vendor.entitlements.sidebarModules[moduleKey]) {
+      const effectiveModules = await getEffectiveSidebarModules(vendor);
+      if (!effectiveModules[moduleKey]) {
         res.status(403).json({
           error: `Module "${moduleKey}" is disabled for your restaurant. Contact Super Admin.`,
           code: 'MODULE_DISABLED',
@@ -173,7 +175,8 @@ export function requireVendorPermission(perm: PermissionModuleKey, action: strin
           res.status(404).json({ error: 'Vendor not found' });
           return;
         }
-        if (!vendor.entitlements.sidebarModules[gateKey]) {
+        const effectiveModules = await getEffectiveSidebarModules(vendor);
+        if (!effectiveModules[gateKey]) {
           res.status(403).json({
             error: `Module "${gateKey}" is disabled for your restaurant. Contact Super Admin.`,
             code: 'MODULE_DISABLED',

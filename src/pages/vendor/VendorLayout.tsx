@@ -57,6 +57,7 @@ export default function VendorLayout({ moduleKey, title, children }: VendorLayou
   const { user, logout, can } = useAuth();
   const {
     vendor,
+    subscription,
     orders,
     loading,
     audioEnabled,
@@ -252,6 +253,18 @@ export default function VendorLayout({ moduleKey, title, children }: VendorLayou
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
             </a>
           )}
+          <Link
+            to="/vendor/subscription"
+            title="Subscription & Billing"
+            className={`w-full flex items-center ${isExpanded ? 'justify-start gap-2 px-3' : 'justify-center'} py-2 rounded-xl border text-xs font-medium whitespace-nowrap transition-colors ${
+              location.pathname === '/vendor/subscription'
+                ? 'border-[var(--tc-primary,#F97316)]/40 bg-[var(--tc-primary-soft,#FFF4EB)] text-[var(--tc-primary,#F97316)]'
+                : 'border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5 shrink-0" />
+            {isExpanded && <span>Subscription & Billing</span>}
+          </Link>
           <button
             type="button"
             onClick={handleLogout}
@@ -342,6 +355,14 @@ export default function VendorLayout({ moduleKey, title, children }: VendorLayou
                   <span className="truncate">Live QR Menu</span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 </a>
+                <Link
+                  to="/vendor/subscription"
+                  onClick={() => setMobileOpen(false)}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                  <span>Subscription & Billing</span>
+                </Link>
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -418,6 +439,28 @@ export default function VendorLayout({ moduleKey, title, children }: VendorLayou
         </header>
 
         <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+          {/* Subscription status banner */}
+          {subscription && subscription.mode !== 'grandfathered' && (
+            <Link
+              to="/vendor/subscription"
+              className={`mb-4 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs sm:text-sm font-medium transition-colors ${
+                subscription.status === 'expired' || subscription.status === 'suspended' || subscription.status === 'cancelled' || subscription.mode === 'restricted'
+                  ? 'bg-red-50 border-red-200 text-red-900 hover:bg-red-100'
+                  : typeof subscription.daysRemaining === 'number' && subscription.daysRemaining <= 7
+                    ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+              }`}
+            >
+              <span className="min-w-0 truncate">
+                {subscription.mode === 'restricted' || subscription.status === 'expired'
+                  ? `Subscription ${subscription.status === 'none' ? 'required' : subscription.status} — limited access. Tap to view details.`
+                  : subscription.isDemo
+                    ? `Demo access${subscription.daysRemaining !== undefined ? ` · ${subscription.daysRemaining} day${subscription.daysRemaining === 1 ? '' : 's'} left` : ''} — tap for details.`
+                    : `Plan: ${subscription.planName || 'Custom'}${subscription.daysRemaining !== undefined ? ` · renews in ${subscription.daysRemaining} day${subscription.daysRemaining === 1 ? '' : 's'}` : ''}`}
+              </span>
+              <span className="shrink-0 font-bold underline underline-offset-2">Subscription</span>
+            </Link>
+          )}
           <div className="min-w-0">{children}</div>
         </main>
       </div>

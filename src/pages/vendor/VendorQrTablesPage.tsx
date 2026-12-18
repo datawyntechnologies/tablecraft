@@ -34,6 +34,8 @@ export default function VendorQrTablesPage() {
 
   useEffect(() => {
     if (!vendor) return;
+    // Record QR/table module usage (fire and forget).
+    void apiFetch('/api/vendor/usage/ping', { method: 'POST', body: JSON.stringify({ featureKey: 'qr_generation', action: 'viewed' }) }).catch(() => undefined);
     let active = true;
     Promise.all(
       tables.map(async (t) => {
@@ -48,7 +50,7 @@ export default function VendorQrTablesPage() {
     return () => {
       active = false;
     };
-  }, [vendor, tables]);
+  }, [vendor, tables, apiFetch]);
 
   if (!vendor) return null;
   const canCreateTable = can('tables_qr', 'create');

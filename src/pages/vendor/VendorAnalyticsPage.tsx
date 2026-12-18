@@ -1,8 +1,18 @@
+import { useEffect } from 'react';
 import VendorLayout from './VendorLayout';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
+import { useAuth } from '../../context/AuthContext';
 
 export default function VendorAnalyticsPage() {
   const { vendor, orders, bills, menuItems } = useVendorWorkspace();
+  const { apiFetch, user } = useAuth();
+
+  // Record meaningful feature usage (sales analytics & reports view) — fire and forget.
+  useEffect(() => {
+    if (user?.role !== 'vendor') return;
+    void apiFetch('/api/vendor/usage/ping', { method: 'POST', body: JSON.stringify({ featureKey: 'sales_analytics', action: 'viewed' }) }).catch(() => undefined);
+    void apiFetch('/api/vendor/usage/ping', { method: 'POST', body: JSON.stringify({ featureKey: 'reports', action: 'viewed' }) }).catch(() => undefined);
+  }, [user?.role, apiFetch]);
 
   if (!vendor) return null;
   const cur = vendor.settings.currencySymbol;

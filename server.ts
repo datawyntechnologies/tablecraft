@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import compression from 'compression';
+import crypto from 'crypto';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -112,12 +113,113 @@ import {
   upsertCustomerFromOrder,
   withTransaction,
 } from './server/store.js';
+import {
+  assignDefaultPlanToVendor,
+  assignSubscription,
+  archiveSubscriptionPlan,
+  checkPersistentRateLimit,
+  checkPlanLimit,
+  createDemoEnquiry,
+  createFeatureDefinition,
+  createSubscriptionPlan,
+  deleteDemoEnquiry,
+  deleteFeatureDefinition,
+  duplicateSubscriptionPlan,
+  ensureSaasSeeded,
+  expireOverdueSubscriptions,
+  extendSubscription,
+  getDemoEnquiry,
+  getDemoEnquiryStats,
+  getLeadStats,
+  getPublicPricingPayload,
+  getSaasOverview,
+  getSaasSettings,
+  getSubscriptionPlan,
+  getVendorSubscription,
+  getVendorUsageSummary,
+  invalidateEntitlementsCache,
+  isLeadConverted,
+  isPlatformAdmin,
+  isValidEnquiryStatus,
+  isValidLeadSource,
+  listDemoEnquiries,
+  listDemoSubscriptions,
+  listFeatureDefinitions,
+  listPlatformAdmins,
+  listSaasNotifications,
+  listSubscriptionHistory,
+  listSubscriptionPlans,
+  listVendorSubscriptions,
+  markEnquiryConverted,
+  markEnquiryDemoProvisioned,
+  recordSubscriptionHistory,
+  reorderSubscriptionPlans,
+  supersedeDemoSubscriptions,
+  resolveEffectiveEntitlements,
+  updateDemoEnquiry,
+  updateFeatureDefinition,
+  updateSaasSettings,
+  updateSubscription,
+  updateSubscriptionPlan,
+} from './server/saas.js';
+import { getSaasJobStatus, runSaasScheduledJobs } from './server/saas-jobs.js';
+import { getUsageSummary, getVendorUsageDetail, trackFeatureUsage } from './server/usage.js';
+import {
+  dismissVendorRecommendation,
+  evaluateAllUpgradeSuggestions,
+  evaluateVendorUpgradeSuggestions,
+  listPlanRecommendations,
+  listVendorRecommendations,
+  updatePlanRecommendationStatus,
+} from './server/saas-upgrade.js';
+import {
+  convertQuotation,
+  createQuotation,
+  duplicateQuotation,
+  getQuotation,
+  listQuotations,
+  previewQuotation,
+  transitionQuotation,
+  updateQuotation,
+} from './server/saas-quotations.js';
+import type { QuotationInput } from './src/shared/types.js';
+import {
+  computeCouponDiscount,
+  couponStats,
+  createCoupon,
+  getCoupon,
+  listCoupons,
+  listRedemptions,
+  listVendorCouponRedemptions,
+  normalizeCouponCode,
+  redeemCoupon,
+  setCouponActive,
+  updateCoupon,
+  validateCoupon,
+} from './server/saas-coupons.js';
+import type { CouponInput } from './server/saas-coupons.js';
+import {
+  createSubscriptionPayment,
+  getCollectedRevenue,
+  getContractedMrr,
+  getProjectedRevenue,
+  getRevenueTrends,
+  listSubscriptionPayments,
+  transitionSubscriptionPayment,
+} from './server/saas-revenue.js';
+import type { PaymentInput } from './server/saas-revenue.js';
+import { getActivityFeed, getCommandCenter, getOperationsSummary, getVendorSummary, listScheduledJobs } from './server/saas-command.js';
 import type {
   AuthSessionUser,
+  BillingInterval,
   Bill,
   Campaign,
+  DemoEnquiry,
+  DemoEnquiryStatus,
   DietaryType,
   DiningTable,
+  FeatureDefinition,
+  LeadSource,
   MenuItem,
   NotificationTemplate,
   Order,
@@ -132,9 +234,12 @@ import type {
   PublicVendorProfile,
   Review,
   ReviewStatus,
+  SaasSettings,
   SeoConfig,
   SidebarModuleKey,
   SpecialOffer,
+  SubscriptionPlan,
+  SubscriptionStatus,
   Vendor,
   VendorPermissions,
   VendorRole,
@@ -247,6 +352,42 @@ function sanitizeOfferPopup(raw: unknown, fallback: OfferPopupConfig): OfferPopu
     imageUrl:
       typeof p.imageUrl === 'string' && isSafeImageUrl(p.imageUrl) ? p.imageUrl.trim() : fallback.imageUrl,
     delaySeconds: Math.max(3, Math.min(60, Number(p.delaySeconds ?? fallback.delaySeconds) || 10)),
+  };
+}
+
+/**
+ * Plan-limit guard for mutating vendor routes. Runs after auth middleware so
+ * req.authUser.vendorId is populated. Enforces subscription numeric limits
+ * (tables, staff users, menu items, …) resolved from the vendor's plan.
+ */
+function planLimitGuard(limitKey: string, additional = 1) {
+  return async (req: AuthedRequest, res: express.Response, next: express.NextFunction) => {
+    try {
+      const vendorId = req.authUser?.vendorId;
+      if (!vendorId) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const vendor = await getVendorById(vendorId);
+      if (!vendor) {
+        res.status(404).json({ error: 'Vendor not found' });
+        return;
+      }
+      const check = await checkPlanLimit(vendor, limitKey, additional);
+      if (!check.allowed) {
+        res.status(403).json({
+          error: `Your current plan allows up to ${check.limit} ${limitKey.replace(/_/g, ' ')} (currently ${check.used}). Upgrade your subscription to add more.`,
+          code: 'PLAN_LIMIT',
+          limitKey,
+          limit: check.limit,
+          used: check.used,
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
   };
 }
 
@@ -388,7 +529,10 @@ function getAllowedOrigins(): Set<string> {
 
 let storeInitPromise: Promise<void> | null = null;
 function ensureStoreInitialized(): Promise<void> {
-  storeInitPromise ??= initStore();
+  storeInitPromise ??= initStore().then(async () => {
+    await ensureSaasSeeded();
+    await expireOverdueSubscriptions();
+  });
   return storeInitPromise;
 }
 
@@ -688,7 +832,7 @@ function configureApp(app: express.Express): void {
     res.json({ vendors });
   });
 
-  app.post('/api/admin/vendors', requireSuperAdmin, async (req, res) => {
+  app.post('/api/admin/vendors', requireSuperAdmin, async (req: AuthedRequest, res) => {
     const body = req.body as {
       restaurantName?: string;
       slug?: string;
@@ -753,6 +897,8 @@ function configureApp(app: express.Express): void {
       loginEmail: body.loginEmail.trim().toLowerCase(),
       loginUsername: (body.loginUsername || cleanSlug).trim().toLowerCase(),
       passwordHash: hashPassword(body.password),
+      // SaaS-managed vendor: must hold a subscription; never grandfathered.
+      requiresSubscription: true,
       entitlements: {
         whatsappAlerts,
         emailAlerts,
@@ -851,6 +997,12 @@ function configureApp(app: express.Express): void {
     ];
 
     const created = await addVendor(newVendor, initialTables, initialTemplates);
+    // New vendors are SaaS-managed: auto-assign the configured default plan
+    // as a trial when one is set in Pricing & Sales settings.
+    await assignDefaultPlanToVendor(created.id, req.authUser?.userId).catch((err) =>
+      console.error('Default plan assignment failed:', (err as Error).message)
+    );
+    invalidateEntitlementsCache(created.id);
     broadcastEvent({ type: 'vendor:created', vendorId: created.id, payload: created }, ['admin']);
     res.status(201).json({ vendor: created });
   });
@@ -1031,6 +1183,76 @@ function configureApp(app: express.Express): void {
   // =========================================================================
   // VENDOR PORTAL ROUTES (Strictly scoped by req.authUser.vendorId & module)
   // =========================================================================
+  // Vendor-facing SaaS notifications (renewal/demo reminders). Strictly scoped
+  // to the authenticated vendor — in-app channel only, never exposes
+  // platform-admin data or other tenants' records.
+  app.get('/api/vendor/saas-notifications', requireVendor, async (req: AuthedRequest, res) => {
+    const notifications = await listSaasNotifications({
+      vendorId: req.authUser!.vendorId!,
+      channel: 'in_app',
+      status: 'sent',
+      limit: 50,
+    });
+    res.json({ notifications });
+  });
+
+  // Lightweight feature-usage ping for meaningful vendor-side actions that
+  // have no dedicated mutation endpoint (e.g. opening analytics, QR download).
+  app.post('/api/vendor/usage/ping', requireVendor, async (req: AuthedRequest, res) => {
+    const { featureKey, action } = req.body as { featureKey?: string; action?: string };
+    if (!featureKey || !/^[a-z][a-z0-9_]{0,49}$/.test(featureKey)) {
+      res.status(400).json({ error: 'Valid featureKey is required.' });
+      return;
+    }
+    void trackFeatureUsage(req.authUser!.vendorId, featureKey, typeof action === 'string' ? action : 'viewed');
+    res.json({ ok: true });
+  });
+
+  // ---- Vendor upgrade recommendations (Module 9.5) — strictly own-vendor scoped ----
+  app.get('/api/vendor/upgrade-recommendations', requireVendor, async (req: AuthedRequest, res) => {
+    res.json(await listVendorRecommendations(req.authUser!.vendorId!));
+  });
+
+  app.post('/api/vendor/upgrade-recommendations/:id/dismiss', requireVendor, async (req: AuthedRequest, res) => {
+    const ok = await dismissVendorRecommendation(req.authUser!.vendorId!, req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Recommendation not found or already actioned.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // ---- Vendor-facing SaaS coupon validation (Module 9.7) ----
+  // Read-only check — never redeems. Amount is derived server-side from the
+  // plan's interval price; the vendor cannot supply arbitrary amounts.
+  app.post('/api/vendor/coupons/validate', requireVendor, async (req: AuthedRequest, res) => {
+    const { code, planId, billingInterval } = req.body as { code?: string; planId?: string; billingInterval?: string };
+    if (!code?.trim()) {
+      res.status(400).json({ error: 'Coupon code is required.' });
+      return;
+    }
+    let amountPaise = 0;
+    if (planId) {
+      const plan = await getSubscriptionPlan(planId);
+      const interval = (billingInterval || 'monthly') as BillingInterval;
+      const price = plan?.prices?.[interval as keyof NonNullable<typeof plan>['prices']];
+      amountPaise = Math.round((price || 0) * 100);
+    }
+    res.json({
+      validation: await validateCoupon({
+        code,
+        vendorId: req.authUser!.vendorId!,
+        planId,
+        billingInterval,
+        amountPaise,
+      }),
+    });
+  });
+
+  app.get('/api/vendor/coupons/redemptions', requireVendor, async (req: AuthedRequest, res) => {
+    res.json({ redemptions: await listVendorCouponRedemptions(req.authUser!.vendorId!) });
+  });
+
   app.get('/api/vendor/bootstrap', requireVendor, async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const vendor = (await getVendorById(vendorId))!;
@@ -1052,7 +1274,7 @@ function configureApp(app: express.Express): void {
     const logsFrom = q.logsFrom;
     const logsTo = q.logsTo;
 
-    const [tables, menuItems, orders, bills, customers, templates, logs, campaigns] = await Promise.all([
+    const [tables, menuItems, orders, bills, customers, templates, logs, campaigns, subscription, usage] = await Promise.all([
       can('tables_qr', 'view') || can('pos', 'view') || can('orders', 'view') ? listTables(vendorId) : Promise.resolve([]),
       can('menu', 'view') ? listMenuItems(vendorId) : Promise.resolve([]),
       can('orders', 'view') ? listOrders(vendorId, ordersLimit, ordersBefore) : Promise.resolve([]),
@@ -1061,10 +1283,30 @@ function configureApp(app: express.Express): void {
       can('offers', 'view') ? listNotificationTemplates(vendorId) : Promise.resolve([]),
       can('offers', 'view') ? listNotificationLogs(vendorId, logsLimit, logsFrom, logsTo) : Promise.resolve([]),
       can('offers', 'view') ? listCampaigns(vendorId) : Promise.resolve([]),
+      getVendorSubscription(vendorId),
+      getVendorUsageSummary(vendorId),
     ]);
+
+    const eff = await resolveEffectiveEntitlements(vendor);
+    const plan = eff.planId ? await getSubscriptionPlan(eff.planId) : undefined;
 
     res.json({
       vendor: sanitizeVendor(vendor),
+      subscription: {
+        mode: eff.mode,
+        status: eff.status,
+        planId: eff.planId,
+        planName: eff.planName || plan?.name,
+        isTrial: eff.isTrial,
+        isDemo: eff.isDemo,
+        daysRemaining: eff.daysRemaining,
+        currentPeriodEnd: subscription?.currentPeriodEnd,
+        trialEndsAt: subscription?.trialEndsAt,
+        demoExpiresAt: subscription?.demoExpiresAt,
+        billingInterval: subscription?.billingInterval,
+        limits: eff.limits,
+        usage,
+      },
       tables,
       menuItems,
       orders,
@@ -1225,6 +1467,7 @@ function configureApp(app: express.Express): void {
       return;
     }
 
+    void trackFeatureUsage(vendorId, 'advanced_settings', 'updated');
     broadcastEvent(
       { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
       ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
@@ -1271,6 +1514,8 @@ function configureApp(app: express.Express): void {
       return;
     }
 
+    void trackFeatureUsage(vendorId, 'coupon_management', 'updated');
+    void trackFeatureUsage(vendorId, 'promotional_offers', 'updated');
     broadcastEvent(
       { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
       ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
@@ -1318,6 +1563,7 @@ function configureApp(app: express.Express): void {
         [`vendor:${updated.id}`, `public:${updated.slug}`]
       );
     }
+    void trackFeatureUsage(vendorId, 'menu_management', 'category_created');
     res.status(201).json({ categories: nextCats, vendor: updated });
   });
 
@@ -1371,6 +1617,7 @@ function configureApp(app: express.Express): void {
         [`vendor:${updated.id}`, `public:${updated.slug}`]
       );
     }
+    void trackFeatureUsage(vendorId, 'menu_management', 'category_deleted');
     res.json({ deleted: true, categories: nextCats, vendor: updated });
   });
 
@@ -1380,7 +1627,7 @@ function configureApp(app: express.Express): void {
     res.json({ menuItems: items });
   });
 
-  app.post('/api/vendor/menu', requireVendorPermission('menu', 'create', 'menu'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/menu', requireVendorPermission('menu', 'create', 'menu'), planLimitGuard('menu_items'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as Partial<MenuItem>;
     if (!body.name?.trim() || !body.category?.trim() || typeof body.price !== 'number') {
@@ -1443,6 +1690,8 @@ function configureApp(app: express.Express): void {
       { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'created', item } },
       [`vendor:${vendorId}`, `public:${vendor.slug}`]
     );
+    void trackFeatureUsage(vendorId, 'menu_management', 'created');
+    void trackFeatureUsage(vendorId, 'product_management', 'created');
     res.status(201).json({ item });
   });
 
@@ -1503,6 +1752,7 @@ function configureApp(app: express.Express): void {
       { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'updated', item: updated } },
       [`vendor:${vendorId}`, `public:${vendor.slug}`]
     );
+    void trackFeatureUsage(vendorId, 'menu_management', 'updated');
     res.json({ item: updated });
   });
 
@@ -1518,11 +1768,12 @@ function configureApp(app: express.Express): void {
       { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'deleted', itemId: req.params.itemId } },
       [`vendor:${vendorId}`, `public:${vendor.slug}`]
     );
+    void trackFeatureUsage(vendorId, 'menu_management', 'deleted');
     res.json({ deleted: true });
   });
 
   // --- Tables & QR Codes ---
-  app.post('/api/vendor/tables', requireVendorPermission('tables_qr', 'create', 'qr_tables'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/tables', requireVendorPermission('tables_qr', 'create', 'qr_tables'), planLimitGuard('tables'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const { number, label, capacity, zone } = req.body as {
       number?: string;
@@ -1551,6 +1802,7 @@ function configureApp(app: express.Express): void {
     };
     await addTable(table);
     broadcastEvent({ type: 'table:updated', vendorId, payload: table }, [`vendor:${vendorId}`]);
+    void trackFeatureUsage(vendorId, 'table_management', 'created');
     res.status(201).json({ table });
   });
 
@@ -1562,6 +1814,7 @@ function configureApp(app: express.Express): void {
       return;
     }
     broadcastEvent({ type: 'table:updated', vendorId, payload: { deletedId: req.params.tableId } }, [`vendor:${vendorId}`]);
+    void trackFeatureUsage(vendorId, 'table_management', 'deleted');
     res.json({ deleted: true });
   });
 
@@ -1651,6 +1904,7 @@ function configureApp(app: express.Express): void {
       { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
       [`vendor:${vendorId}`, `order:${updated.id}`]
     );
+    void trackFeatureUsage(vendorId, status === 'preparing' || status === 'ready' ? 'kitchen_display' : 'order_management', `status_${status}`);
     res.json({ order: updated });
   });
 
@@ -1670,6 +1924,7 @@ function configureApp(app: express.Express): void {
       { type: 'order:deleted', vendorId, orderId: existing.id, payload: { orderId: existing.id } },
       [`vendor:${vendorId}`]
     );
+    void trackFeatureUsage(vendorId, 'order_management', 'deleted');
     res.json({ deleted: true });
   });
 
@@ -1871,6 +2126,7 @@ function configureApp(app: express.Express): void {
       broadcastEvent({ type: 'bill:created', vendorId, payload: createdBill }, [`vendor:${vendorId}`]);
     }
 
+    void trackFeatureUsage(vendorId, 'pos_billing', 'order_created');
     res.status(201).json({ order, bill: createdBill });
   });
 
@@ -2033,6 +2289,7 @@ function configureApp(app: express.Express): void {
     }
 
     broadcastEvent({ type: 'bill:created', vendorId, payload: bill }, [`vendor:${vendorId}`]);
+    void trackFeatureUsage(vendorId, 'pos_billing', 'bill_settled');
     res.status(201).json({ bill });
   });
 
@@ -2127,12 +2384,15 @@ function configureApp(app: express.Express): void {
       { type: 'bill:deleted', vendorId, payload: { billIds: deletedBillIds } },
       [`vendor:${vendorId}`]
     );
+    void trackFeatureUsage(vendorId, 'pos_billing', 'bill_deleted');
     res.json({ deleted: deletedBillIds.length, revertedOrders: revertedOrders.length });
   });
 
   // --- CRM & Campaigns ---
   app.get('/api/vendor/customers', requireVendorPermission('crm', 'view', 'crm'), async (req: AuthedRequest, res) => {
     const customers = await listCustomers(req.authUser!.vendorId!);
+    void trackFeatureUsage(req.authUser!.vendorId, 'customer_management', 'viewed');
+    void trackFeatureUsage(req.authUser!.vendorId, 'customer_profiles', 'viewed');
     res.json({ customers });
   });
 
@@ -2147,14 +2407,16 @@ function configureApp(app: express.Express): void {
       { type: 'crm:deleted', vendorId, payload: { customerId: req.params.customerId } },
       [`vendor:${vendorId}`]
     );
+    void trackFeatureUsage(vendorId, 'customer_management', 'deleted');
     res.json({ deleted: true });
   });
 
   app.post('/api/vendor/campaigns', requireVendor, async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const vendor = (await getVendorById(vendorId))!;
+    const eff = await resolveEffectiveEntitlements(vendor);
     // Allow trigger from either Campaigns module or CRM 1-click promo
-    if (!vendor.entitlements.sidebarModules.campaigns && !vendor.entitlements.sidebarModules.crm) {
+    if (!eff.sidebarModules.campaigns && !eff.sidebarModules.crm) {
       res.status(403).json({ error: 'Campaigns and CRM modules are disabled for this vendor.' });
       return;
     }
@@ -2178,7 +2440,7 @@ function configureApp(app: express.Express): void {
     }
 
     const adminAllowed =
-      channel === 'whatsapp' ? vendor.entitlements.whatsappAlerts : vendor.entitlements.emailAlerts;
+      channel === 'whatsapp' ? eff.alertChannels.whatsapp : eff.alertChannels.email;
     if (!adminAllowed) {
       res.status(403).json({
         error: `${channel === 'whatsapp' ? 'WhatsApp' : 'Email'} channel is disabled by Super Admin. Contact Admin to activate.`,
@@ -2237,6 +2499,8 @@ function configureApp(app: express.Express): void {
 
     await addCampaign(campaign);
     broadcastEvent({ type: 'campaign:created', vendorId, payload: campaign }, [`vendor:${vendorId}`]);
+    void trackFeatureUsage(vendorId, 'discount_campaigns', 'created');
+    void trackFeatureUsage(vendorId, 'customer_engagement', 'campaign_created');
     res.status(201).json({ campaign });
   });
 
@@ -2248,6 +2512,7 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Template not found' });
       return;
     }
+    void trackFeatureUsage(req.authUser!.vendorId, 'customer_engagement', 'template_updated');
     res.json({ template: updated });
   });
 
@@ -2322,6 +2587,7 @@ function configureApp(app: express.Express): void {
       return;
     }
     await broadcastReviewChange(updated);
+    void trackFeatureUsage(req.authUser!.vendorId, 'customer_reviews', 'replied');
     res.json({ review: updated });
   });
 
@@ -2334,6 +2600,7 @@ function configureApp(app: express.Express): void {
     }
     await deleteReview(review.id);
     await broadcastReviewChange(review);
+    void trackFeatureUsage(req.authUser!.vendorId, 'customer_reviews', 'deleted');
     res.json({ deleted: true });
   });
 
@@ -2358,7 +2625,7 @@ function configureApp(app: express.Express): void {
 
   const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,40}$/;
 
-  app.post('/api/vendor/users', requireVendorPermission('users', 'create', 'users'), async (req: AuthedRequest, res) => {
+  app.post('/api/vendor/users', requireVendorPermission('users', 'create', 'users'), planLimitGuard('staff_users'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as {
       name?: string;
@@ -2433,6 +2700,7 @@ function configureApp(app: express.Express): void {
       updatedAt: now,
     };
     await addVendorUser(user);
+    void trackFeatureUsage(vendorId, 'staff_management', 'created');
     res.status(201).json({ user: sanitizeVendorUser(user) });
   });
 
@@ -2529,6 +2797,7 @@ function configureApp(app: express.Express): void {
       active: body.active !== undefined ? Boolean(body.active) : u.active,
       updatedAt: new Date().toISOString(),
     }));
+    void trackFeatureUsage(vendorId, 'staff_management', 'updated');
     res.json({ user: updated ? sanitizeVendorUser(updated) : null });
   });
 
@@ -2544,6 +2813,7 @@ function configureApp(app: express.Express): void {
       return;
     }
     await deleteVendorUser(target.id);
+    void trackFeatureUsage(req.authUser!.vendorId, 'staff_management', 'deleted');
     res.json({ deleted: true });
   });
 
@@ -2578,6 +2848,7 @@ function configureApp(app: express.Express): void {
       updatedAt: now,
     };
     await addVendorRole(role);
+    void trackFeatureUsage(vendorId, 'role_permissions', 'created');
     res.status(201).json({ role });
   });
 
@@ -2625,6 +2896,7 @@ function configureApp(app: express.Express): void {
       permissions: nextPermissions,
       updatedAt: new Date().toISOString(),
     }));
+    void trackFeatureUsage(vendorId, 'role_permissions', 'updated');
     res.json({ role: updated });
   });
 
@@ -2648,12 +2920,1375 @@ function configureApp(app: express.Express): void {
       return;
     }
     await deleteVendorRole(target.id);
+    void trackFeatureUsage(req.authUser!.vendorId, 'role_permissions', 'deleted');
     res.json({ deleted: true });
   });
 
   // =========================================================================
   // REALTIME FALLBACK (WebSocket replacement for serverless deployments)
   // =========================================================================
+  // =========================================================================
+  // SAAS: SUBSCRIPTION PLANS / FEATURES / PRICING / ENQUIRIES / SUBSCRIPTIONS
+  // =========================================================================
+  app.get('/api/admin/saas/overview', requireSuperAdmin, async (_req, res) => {
+    res.json({ overview: await getSaasOverview() });
+  });
+
+  // ---- SaaS settings (pricing visibility + landing content) ----
+  app.get('/api/admin/saas/settings', requireSuperAdmin, async (_req, res) => {
+    res.json({ saas: await getSaasSettings() });
+  });
+
+  app.put('/api/admin/saas/settings', requireSuperAdmin, async (req, res) => {
+    const body = req.body as Partial<SaasSettings>;
+    const current = await getSaasSettings();
+    const merged: SaasSettings = {
+      pricing: { ...current.pricing, ...(body.pricing || {}) },
+      landing: {
+        ...current.landing,
+        ...(body.landing || {}),
+        demoCtaPlacements: {
+          ...current.landing.demoCtaPlacements,
+          ...(body.landing?.demoCtaPlacements || {}),
+        },
+      },
+      demoAccessDays:
+        body.demoAccessDays !== undefined
+          ? Math.max(1, Math.min(365, Math.floor(Number(body.demoAccessDays) || current.demoAccessDays)))
+          : current.demoAccessDays,
+      demoReminders: {
+        ...current.demoReminders,
+        ...(body.demoReminders || {}),
+      },
+      renewalReminders: {
+        ...current.renewalReminders,
+        ...(body.renewalReminders || {}),
+        channels: {
+          ...current.renewalReminders.channels,
+          ...(body.renewalReminders?.channels || {}),
+        },
+      },
+      upgradeSuggestions: {
+        ...current.upgradeSuggestions,
+        ...(body.upgradeSuggestions || {}),
+      },
+      defaultPlanId:
+        body.defaultPlanId !== undefined
+          ? body.defaultPlanId || undefined
+          : current.defaultPlanId,
+    };
+    const platformSettings = await updateSaasSettings(merged);
+    broadcastEvent({ type: 'platform:updated', payload: platformSettings }, ['admin', 'public:platform']);
+    res.json({ saas: merged });
+  });
+
+  // ---- Subscription plans ----
+  app.get('/api/admin/saas/plans', requireSuperAdmin, async (req, res) => {
+    const includeArchived = req.query.includeArchived === '1' || req.query.includeArchived === 'true';
+    const plans = await listSubscriptionPlans({ includeArchived });
+    res.json({ plans });
+  });
+
+  app.post('/api/admin/saas/plans', requireSuperAdmin, async (req, res) => {
+    const body = req.body as Partial<SubscriptionPlan>;
+    if (!body.name?.trim()) {
+      res.status(400).json({ error: 'Plan name is required.' });
+      return;
+    }
+    try {
+      const plan = await createSubscriptionPlan(body);
+      res.status(201).json({ plan });
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        res.status(409).json({ error: 'A plan with this code already exists.' });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/admin/saas/plans/:planId', requireSuperAdmin, async (req, res) => {
+    const plan = await getSubscriptionPlan(req.params.planId);
+    if (!plan) {
+      res.status(404).json({ error: 'Plan not found' });
+      return;
+    }
+    res.json({ plan });
+  });
+
+  app.patch('/api/admin/saas/plans/:planId', requireSuperAdmin, async (req, res) => {
+    const body = req.body as Partial<SubscriptionPlan>;
+    if (body.name !== undefined && !body.name.trim()) {
+      res.status(400).json({ error: 'Plan name cannot be empty.' });
+      return;
+    }
+    try {
+      const plan = await updateSubscriptionPlan(req.params.planId, body);
+      if (!plan) {
+        res.status(404).json({ error: 'Plan not found' });
+        return;
+      }
+      res.json({ plan });
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        res.status(409).json({ error: 'A plan with this code already exists.' });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.delete('/api/admin/saas/plans/:planId', requireSuperAdmin, async (req, res) => {
+    const result = await archiveSubscriptionPlan(req.params.planId);
+    if (!result) {
+      res.status(404).json({ error: 'Plan not found' });
+      return;
+    }
+    res.json({ result });
+  });
+
+  app.post('/api/admin/saas/plans/:planId/duplicate', requireSuperAdmin, async (req, res) => {
+    const plan = await duplicateSubscriptionPlan(req.params.planId);
+    if (!plan) {
+      res.status(404).json({ error: 'Plan not found' });
+      return;
+    }
+    res.status(201).json({ plan });
+  });
+
+  app.put('/api/admin/saas/plans/order', requireSuperAdmin, async (req, res) => {
+    const ids = (req.body as { ids?: unknown }).ids;
+    if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')) {
+      res.status(400).json({ error: 'ids must be an array of plan ids.' });
+      return;
+    }
+    await reorderSubscriptionPlans(ids as string[]);
+    res.json({ ok: true });
+  });
+
+  // ---- Feature definitions ----
+  app.get('/api/admin/saas/features', requireSuperAdmin, async (_req, res) => {
+    res.json({ features: await listFeatureDefinitions() });
+  });
+
+  app.post('/api/admin/saas/features', requireSuperAdmin, async (req, res) => {
+    const body = req.body as Partial<FeatureDefinition>;
+    if (!body.name?.trim() || !body.key?.trim()) {
+      res.status(400).json({ error: 'Feature name and key are required.' });
+      return;
+    }
+    const validCategories = ['customer_experience', 'restaurant_management', 'business_management', 'marketing'];
+    if (body.category && !validCategories.includes(body.category)) {
+      res.status(400).json({ error: 'Invalid feature category.' });
+      return;
+    }
+    try {
+      const feature = await createFeatureDefinition(body);
+      res.status(201).json({ feature });
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        res.status(409).json({ error: 'A feature with this key already exists.' });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.patch('/api/admin/saas/features/:featureId', requireSuperAdmin, async (req, res) => {
+    const body = req.body as Partial<FeatureDefinition>;
+    const feature = await updateFeatureDefinition(req.params.featureId, body);
+    if (!feature) {
+      res.status(404).json({ error: 'Feature not found' });
+      return;
+    }
+    res.json({ feature });
+  });
+
+  app.delete('/api/admin/saas/features/:featureId', requireSuperAdmin, async (req, res) => {
+    const deleted = await deleteFeatureDefinition(req.params.featureId);
+    if (!deleted) {
+      res.status(409).json({ error: 'Feature is assigned to one or more plans. Deactivate it instead.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  // ---- Vendor subscriptions ----
+  app.get('/api/admin/saas/subscriptions', requireSuperAdmin, async (_req, res) => {
+    res.json({ subscriptions: await listVendorSubscriptions() });
+  });
+
+  app.get('/api/admin/saas/vendors/:vendorId/subscription', requireSuperAdmin, async (req, res) => {
+    const vendor = await getVendorById(req.params.vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const [subscription, entitlements, usage, history] = await Promise.all([
+      getVendorSubscription(vendor.id),
+      resolveEffectiveEntitlements(vendor),
+      getVendorUsageSummary(vendor.id),
+      listSubscriptionHistory(vendor.id, 50),
+    ]);
+    res.json({ subscription, entitlements, usage, history });
+  });
+
+  app.post('/api/admin/saas/vendors/:vendorId/subscription', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const vendor = await getVendorById(req.params.vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const body = req.body as {
+      planId?: string;
+      billingInterval?: BillingInterval;
+      status?: SubscriptionStatus;
+      isTrial?: boolean;
+      paymentStatus?: 'unpaid' | 'paid' | 'trial' | 'manual';
+      periodDays?: number;
+      currentPeriodEnd?: string;
+      adminNotes?: string;
+      limitOverrides?: Record<string, number | 'unlimited'>;
+      couponCode?: string;
+    };
+    if (body.planId && !(await getSubscriptionPlan(body.planId))) {
+      res.status(400).json({ error: 'Plan not found.' });
+      return;
+    }
+
+    // Optional SaaS coupon — validated before assignment so an invalid code
+    // never creates a subscription or consumes usage.
+    let couponCheck;
+    const couponCode = body.couponCode ? normalizeCouponCode(body.couponCode) : undefined;
+    if (couponCode) {
+      if (!body.planId) {
+        res.status(400).json({ error: 'A coupon requires a plan (the discount applies to the plan price).' });
+        return;
+      }
+      const plan = await getSubscriptionPlan(body.planId);
+      const interval = body.billingInterval || 'monthly';
+      const price = plan?.prices?.[interval as keyof NonNullable<typeof plan>['prices']];
+      couponCheck = await validateCoupon({
+        code: couponCode,
+        vendorId: vendor.id,
+        planId: body.planId,
+        billingInterval: interval,
+        amountPaise: Math.round((price || 0) * 100),
+      });
+      if (!couponCheck.valid) {
+        res.status(400).json({ error: `Coupon rejected: ${couponCheck.reason}` });
+        return;
+      }
+    }
+
+    const subscription = await assignSubscription(vendor.id, {
+      planId: body.planId,
+      billingInterval: body.billingInterval,
+      status: body.status,
+      isTrial: body.isTrial,
+      paymentStatus: body.paymentStatus,
+      periodDays: body.periodDays,
+      currentPeriodEnd: body.currentPeriodEnd,
+      adminNotes: body.adminNotes,
+      limitOverrides: body.limitOverrides,
+    }, req.authUser?.userId);
+
+    // Redeem after the subscription exists — usage is only consumed on success.
+    let coupon: { discountAmountPaise: number; finalAmountPaise: number } | undefined;
+    let couponError: string | undefined;
+    if (couponCode && couponCheck?.valid) {
+      const r = await redeemCoupon({
+        code: couponCode,
+        vendorId: vendor.id,
+        subscriptionId: subscription.id,
+        originalAmountPaise: couponCheck.originalAmountPaise || 0,
+      });
+      if (r.error) couponError = r.error;
+      else coupon = { discountAmountPaise: r.discountAmountPaise || 0, finalAmountPaise: r.finalAmountPaise || 0 };
+    }
+
+    invalidateEntitlementsCache(vendor.id);
+    broadcastEvent({ type: 'vendor:updated', vendorId: vendor.id, vendorSlug: vendor.slug, payload: vendor }, ['admin', `vendor:${vendor.id}`]);
+    res.status(201).json({ subscription, coupon, couponError });
+  });
+
+  app.patch('/api/admin/saas/subscriptions/:subscriptionId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const body = req.body as Partial<{
+      planId: string;
+      billingInterval: BillingInterval;
+      status: SubscriptionStatus;
+      paymentStatus: 'unpaid' | 'paid' | 'trial' | 'manual';
+      currentPeriodEnd: string;
+      trialEndsAt: string;
+      adminNotes: string;
+      limitOverrides: Record<string, number | 'unlimited'>;
+    }>;
+    if (body.status && !['trial', 'active', 'expired', 'suspended', 'cancelled'].includes(body.status)) {
+      res.status(400).json({ error: 'Invalid subscription status.' });
+      return;
+    }
+    if (body.planId) {
+      const plan = await getSubscriptionPlan(body.planId);
+      if (!plan) {
+        res.status(400).json({ error: 'Plan not found.' });
+        return;
+      }
+      body.planId = plan.id;
+    }
+    const existing = await listVendorSubscriptions();
+    const target = existing.find((s) => s.id === req.params.subscriptionId);
+    if (!target) {
+      res.status(404).json({ error: 'Subscription not found' });
+      return;
+    }
+    const subscription = await updateSubscription(req.params.subscriptionId, body, req.authUser?.userId);
+    invalidateEntitlementsCache(target.vendorId);
+    res.json({ subscription });
+  });
+
+  app.post('/api/admin/saas/subscriptions/:subscriptionId/extend', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const days = Math.floor(Number((req.body as { days?: number }).days));
+    if (!Number.isFinite(days) || days <= 0 || days > 3650) {
+      res.status(400).json({ error: 'days must be a positive integer (max 3650).' });
+      return;
+    }
+    const existing = await listVendorSubscriptions();
+    const target = existing.find((s) => s.id === req.params.subscriptionId);
+    if (!target) {
+      res.status(404).json({ error: 'Subscription not found' });
+      return;
+    }
+    const subscription = await extendSubscription(req.params.subscriptionId, days, req.authUser?.userId);
+    invalidateEntitlementsCache(target.vendorId);
+    res.json({ subscription });
+  });
+
+  app.get('/api/admin/saas/subscription-history', requireSuperAdmin, async (req, res) => {
+    const vendorId = typeof req.query.vendorId === 'string' ? req.query.vendorId : undefined;
+    res.json({ history: await listSubscriptionHistory(vendorId, 200) });
+  });
+
+  // =========================================================================
+  // DEMO ACCOUNTS & SAAS NOTIFICATIONS (Module 9.2)
+  // =========================================================================
+  app.get('/api/admin/saas/demos', requireSuperAdmin, async (_req, res) => {
+    res.json({ demos: await listDemoSubscriptions() });
+  });
+
+  // Convert an expired/live demo subscription to a paid plan directly
+  // (complements the enquiry-keyed convert flow for demos without an enquiry).
+  app.post('/api/admin/saas/demos/:subscriptionId/convert', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const sub = (await listVendorSubscriptions()).find((s) => s.id === req.params.subscriptionId);
+    if (!sub || !sub.isDemo) {
+      res.status(404).json({ error: 'Demo subscription not found.' });
+      return;
+    }
+    const body = req.body as { planId?: string; billingInterval?: BillingInterval; paymentStatus?: 'unpaid' | 'paid' | 'manual' };
+    if (!body.planId) {
+      res.status(400).json({ error: 'planId is required to convert a demo to a paid plan.' });
+      return;
+    }
+    const plan = await getSubscriptionPlan(body.planId);
+    if (!plan) {
+      res.status(400).json({ error: 'Plan not found.' });
+      return;
+    }
+    if (body.billingInterval && !['monthly', 'quarterly', 'half_yearly', 'annual', 'one_time'].includes(body.billingInterval)) {
+      res.status(400).json({ error: 'Invalid billing interval.' });
+      return;
+    }
+    const subscription = await assignSubscription(sub.vendorId, {
+      planId: plan.id,
+      billingInterval: body.billingInterval || 'monthly',
+      status: 'active',
+      isTrial: false,
+      isDemo: false,
+      paymentStatus: body.paymentStatus === 'paid' ? 'manual' : (body.paymentStatus || 'manual'),
+      adminNotes: `Demo subscription ${sub.id} converted to paid plan ${plan.name}`,
+    }, req.authUser?.userId);
+    // Retire the demo subscription so it stops appearing in demo management
+    // and no longer triggers expiry reminders.
+    await supersedeDemoSubscriptions(sub.vendorId, req.authUser?.userId, `Demo subscription ${sub.id} converted to paid plan ${plan.name}`);
+    await recordSubscriptionHistory({
+      vendorId: sub.vendorId,
+      action: 'converted',
+      fromPlanId: sub.planId,
+      toPlanId: plan.id,
+      actorId: req.authUser?.userId,
+      notes: `Demo subscription ${sub.id} converted to paid subscription`,
+    });
+    invalidateEntitlementsCache(sub.vendorId);
+    res.json({ subscription });
+  });
+
+  app.get('/api/admin/saas/notifications', requireSuperAdmin, async (req, res) => {
+    const notifications = await listSaasNotifications({
+      kind: typeof req.query.kind === 'string' ? req.query.kind : undefined,
+      vendorId: typeof req.query.vendorId === 'string' ? req.query.vendorId : undefined,
+      channel: typeof req.query.channel === 'string' ? req.query.channel : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      limit: Number(req.query.limit) || 100,
+    });
+    res.json({ notifications });
+  });
+
+  app.get('/api/admin/saas/jobs/status', requireSuperAdmin, async (_req, res) => {
+    res.json({ job: await getSaasJobStatus() });
+  });
+
+  // ---- Operations console (Phase 10 Stage 3) ----
+  app.get('/api/admin/saas/jobs', requireSuperAdmin, async (_req, res) => {
+    res.json({ jobs: await listScheduledJobs() });
+  });
+
+  // Manual retry uses the SAME safe processor as cron — the persistent Mongo
+  // lock makes concurrent/duplicate runs impossible and all inner steps are
+  // idempotent (dedupeKeys + status-guarded updates).
+  app.post('/api/admin/saas/jobs/run', requireSuperAdmin, async (_req, res) => {
+    try {
+      const result = await runSaasScheduledJobs('admin:manual');
+      res.json({ result });
+    } catch (err) {
+      console.error('Manual SaaS job run failed:', (err as Error).message);
+      res.status(500).json({ error: 'Job failed — see server logs.' });
+    }
+  });
+
+  app.get('/api/admin/saas/operations/summary', requireSuperAdmin, async (_req, res) => {
+    res.json(await getOperationsSummary());
+  });
+
+  // =========================================================================
+  // FEATURE USAGE ANALYTICS (Module 9.4)
+  // =========================================================================
+  app.get('/api/admin/saas/usage/summary', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json({
+      summary: await getUsageSummary({
+        from: q.from,
+        to: q.to,
+        planId: q.planId,
+        vendorId: q.vendorId,
+        featureKey: q.featureKey,
+      }),
+    });
+  });
+
+  app.get('/api/admin/saas/usage/vendors/:vendorId', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json({
+      detail: await getVendorUsageDetail(req.params.vendorId, { from: q.from, to: q.to }),
+    });
+  });
+
+  // ---- Upgrade recommendations admin (Module 9.5) ----
+  app.get('/api/admin/saas/recommendations', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json({
+      recommendations: await listPlanRecommendations({
+        status: q.status,
+        triggerType: q.triggerType,
+        planId: q.planId,
+        vendorId: q.vendorId,
+        suggestedPlanId: q.suggestedPlanId,
+        limit: q.limit ? Number(q.limit) : undefined,
+      }),
+    });
+  });
+
+  app.post('/api/admin/saas/recommendations/evaluate', requireSuperAdmin, async (req, res) => {
+    const { vendorId } = req.body as { vendorId?: string };
+    if (vendorId) {
+      res.json({ result: await evaluateVendorUpgradeSuggestions(vendorId) });
+      return;
+    }
+    res.json({ result: await evaluateAllUpgradeSuggestions() });
+  });
+
+  app.patch('/api/admin/saas/recommendations/:id', requireSuperAdmin, async (req, res) => {
+    const { status } = req.body as { status?: string };
+    const allowed = ['active', 'dismissed', 'accepted', 'expired'];
+    if (!status || !allowed.includes(status)) {
+      res.status(400).json({ error: 'status must be one of: ' + allowed.join(', ') });
+      return;
+    }
+    const updated = await updatePlanRecommendationStatus(req.params.id, status as never);
+    if (!updated) {
+      res.status(404).json({ error: 'Recommendation not found.' });
+      return;
+    }
+    res.json({ recommendation: updated });
+  });
+
+  // ---- Quotations (Module 9.6) — all money integer paise, computed server-side ----
+  app.get('/api/admin/saas/quotations', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json({
+      quotations: await listQuotations({
+        status: q.status,
+        q: q.q,
+        planId: q.planId,
+        enquiryId: q.enquiryId,
+        vendorId: q.vendorId,
+        from: q.from,
+        to: q.to,
+        limit: q.limit ? Number(q.limit) : undefined,
+      }),
+    });
+  });
+
+  app.post('/api/admin/saas/quotations/calculate', requireSuperAdmin, async (req, res) => {
+    const result = await previewQuotation(req.body as QuotationInput);
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/saas/quotations', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const result = await createQuotation(req.body as QuotationInput, req.authUser?.userId);
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ quotation: result.quotation });
+  });
+
+  app.get('/api/admin/saas/quotations/:id', requireSuperAdmin, async (req, res) => {
+    const q = await getQuotation(req.params.id);
+    if (!q) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    res.json({ quotation: q });
+  });
+
+  app.patch('/api/admin/saas/quotations/:id', requireSuperAdmin, async (req, res) => {
+    const result = await updateQuotation(req.params.id, req.body as QuotationInput);
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ quotation: result.quotation });
+  });
+
+  app.post('/api/admin/saas/quotations/:id/duplicate', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const result = await duplicateQuotation(req.params.id, req.authUser?.userId);
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ quotation: result.quotation });
+  });
+
+  app.post('/api/admin/saas/quotations/:id/status', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const { action } = req.body as { action?: string };
+    const allowed = ['send', 'accept', 'reject', 'expire', 'reopen'];
+    if (!action || !allowed.includes(action)) {
+      res.status(400).json({ error: `action must be one of: ${allowed.join(', ')}` });
+      return;
+    }
+    const result = await transitionQuotation(req.params.id, action as never, req.authUser?.userId);
+    if (result.error) {
+      res.status(409).json({ error: result.error });
+      return;
+    }
+    res.json({ quotation: result.quotation });
+  });
+
+  app.post('/api/admin/saas/quotations/:id/convert', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const { vendorId, couponCode } = req.body as { vendorId?: string; couponCode?: string };
+    const result = await convertQuotation(req.params.id, { vendorId, actorId: req.authUser?.userId, couponCode });
+    if (result.error) {
+      res.status(result.subscriptionId ? 409 : 400).json({ error: result.error, subscriptionId: result.subscriptionId });
+      return;
+    }
+    res.json({ subscriptionId: result.subscriptionId, vendorId: result.vendorId, coupon: result.coupon, couponError: result.couponError });
+  });
+
+  // ---- SaaS subscription coupons (Module 9.7) — separate from restaurant coupons ----
+  app.get('/api/admin/saas/coupons', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json({ coupons: await listCoupons({ q: q.q, status: q.status, limit: q.limit ? Number(q.limit) : undefined }), stats: await couponStats() });
+  });
+
+  app.post('/api/admin/saas/coupons', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const result = await createCoupon(req.body as CouponInput, req.authUser?.userId);
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ coupon: result.coupon });
+  });
+
+  app.patch('/api/admin/saas/coupons/:id', requireSuperAdmin, async (req, res) => {
+    const result = await updateCoupon(req.params.id, req.body as Partial<CouponInput>);
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ coupon: result.coupon });
+  });
+
+  app.post('/api/admin/saas/coupons/:id/toggle', requireSuperAdmin, async (req, res) => {
+    const { isActive } = req.body as { isActive?: boolean };
+    if (typeof isActive !== 'boolean') {
+      res.status(400).json({ error: 'isActive boolean required.' });
+      return;
+    }
+    const coupon = await setCouponActive(req.params.id, isActive);
+    if (!coupon) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    res.json({ coupon });
+  });
+
+  app.get('/api/admin/saas/coupons/redemptions', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json({
+      redemptions: await listRedemptions({ couponId: q.couponId, vendorId: q.vendorId, limit: q.limit ? Number(q.limit) : undefined }),
+    });
+  });
+
+  app.post('/api/admin/saas/coupons/validate', requireSuperAdmin, async (req, res) => {
+    const { code, vendorId, planId, billingInterval, amountPaise } = req.body as {
+      code?: string; vendorId?: string; planId?: string; billingInterval?: string; amountPaise?: number;
+    };
+    if (!code || !Number.isFinite(amountPaise)) {
+      res.status(400).json({ error: 'code and amountPaise are required.' });
+      return;
+    }
+    res.json({ validation: await validateCoupon({ code, vendorId, planId, billingInterval, amountPaise: Math.round(amountPaise!) }) });
+  });
+
+  // ---- SaaS revenue, MRR & payment ledger (Module 9.8) ----
+  app.get('/api/admin/saas/revenue/overview', requireSuperAdmin, async (req, res) => {
+    const [collected, mrr, projected] = await Promise.all([
+      getCollectedRevenue({}),
+      getContractedMrr(),
+      getProjectedRevenue(30),
+    ]);
+    res.json({
+      collected: collected.summary,
+      mrr: {
+        totalMrrPaise: mrr.totalMrrPaise,
+        arrPaise: mrr.arrPaise,
+        activePaidSubscriptions: mrr.activePaidSubscriptions,
+        activeManualSubscriptions: mrr.activeManualSubscriptions,
+        contributingCount: mrr.contributingCount,
+      },
+      projected30DaysPaise: projected.next30DaysPaise,
+    });
+  });
+
+  app.get('/api/admin/saas/revenue/collected', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json(await getCollectedRevenue({
+      from: q.from, to: q.to, vendorId: q.vendorId, planId: q.planId,
+      method: q.method, status: q.status, limit: q.limit ? Number(q.limit) : undefined,
+    }));
+  });
+
+  app.get('/api/admin/saas/revenue/mrr', requireSuperAdmin, async (_req, res) => {
+    res.json(await getContractedMrr());
+  });
+
+  app.get('/api/admin/saas/revenue/projected', requireSuperAdmin, async (req, res) => {
+    const days = Number((req.query as Record<string, string>).days) || 30;
+    res.json(await getProjectedRevenue(days));
+  });
+
+  app.get('/api/admin/saas/revenue/trends', requireSuperAdmin, async (req, res) => {
+    const months = Number((req.query as Record<string, string>).months) || 12;
+    res.json(await getRevenueTrends(months));
+  });
+
+  app.get('/api/admin/saas/payments', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.json(await listSubscriptionPayments({
+      status: q.status, vendorId: q.vendorId, subscriptionId: q.subscriptionId, q: q.q,
+      from: q.from, to: q.to,
+      page: q.page ? Number(q.page) : undefined,
+      pageSize: q.pageSize ? Number(q.pageSize) : undefined,
+    }));
+  });
+
+  app.post('/api/admin/saas/payments', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const result = await createSubscriptionPayment(req.body as PaymentInput, req.authUser?.userId);
+    if (result.error) {
+      res.status(result.error.startsWith('Duplicate') ? 409 : 400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ payment: result.payment });
+  });
+
+  // ---- Unified SaaS command center (Phase 10 Stage 1) ----
+  app.get('/api/admin/saas/command-center', requireSuperAdmin, async (_req, res) => {
+    res.json(await getCommandCenter());
+  });
+
+  app.get('/api/admin/saas/activity', requireSuperAdmin, async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    const page = q.page ? Number(q.page) : undefined;
+    const pageSize = q.pageSize ? Number(q.pageSize) : undefined;
+    if ((page !== undefined && (!Number.isInteger(page) || page < 1)) ||
+        (pageSize !== undefined && (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100))) {
+      res.status(400).json({ error: 'Invalid pagination parameters.' });
+      return;
+    }
+    if ((q.from && Number.isNaN(Date.parse(q.from))) || (q.to && Number.isNaN(Date.parse(q.to)))) {
+      res.status(400).json({ error: 'Invalid date filter.' });
+      return;
+    }
+    const VALID_TYPES = new Set(['lead', 'demo', 'subscription', 'quotation', 'payment', 'coupon', 'job', 'system']);
+    if (q.type && !VALID_TYPES.has(q.type)) {
+      res.status(400).json({ error: 'Invalid activity type.' });
+      return;
+    }
+    res.json(await getActivityFeed({ type: q.type, from: q.from, to: q.to, page, pageSize }));
+  });
+
+  app.get('/api/admin/saas/vendors/:vendorId/summary', requireSuperAdmin, async (req, res) => {
+    const summary = await getVendorSummary(req.params.vendorId);
+    if (!summary) {
+      res.status(404).json({ error: 'Vendor not found.' });
+      return;
+    }
+    res.json(summary);
+  });
+
+  app.patch('/api/admin/saas/payments/:id', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const { action, note } = req.body as { action?: string; note?: string };
+    if (!action || !['confirm', 'fail', 'refund', 'void'].includes(action)) {
+      res.status(400).json({ error: 'action must be confirm, fail, refund, or void.' });
+      return;
+    }
+    const result = await transitionSubscriptionPayment(req.params.id, action as 'confirm' | 'fail' | 'refund' | 'void', req.authUser?.userId, note);
+    if (result.error) {
+      res.status(result.error.includes('Cannot') ? 409 : 400).json({ error: result.error });
+      return;
+    }
+    res.json({ payment: result.payment });
+  });
+
+  // ---- Platform admin directory (for enquiry assignment) ----
+  app.get('/api/admin/saas/admins', requireSuperAdmin, async (_req, res) => {
+    res.json({ admins: await listPlatformAdmins() });
+  });
+
+  // ---- Demo enquiries ----
+  app.get('/api/admin/saas/enquiries/stats', requireSuperAdmin, async (_req, res) => {
+    res.json({ stats: await getDemoEnquiryStats() });
+  });
+
+  app.get('/api/admin/saas/enquiries/export', requireSuperAdmin, async (req, res) => {
+    const { enquiries } = await listDemoEnquiries({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      from: typeof req.query.from === 'string' ? req.query.from : undefined,
+      to: typeof req.query.to === 'string' ? req.query.to : undefined,
+      page: 1,
+      pageSize: 5000,
+    });
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['id', 'createdAt', 'name', 'restaurantName', 'phone', 'email', 'restaurantType', 'tableCount', 'city', 'preferredDemoDate', 'preferredContactMethod', 'currentSystem', 'selectedPlanId', 'status', 'priority', 'adminNotes', 'assignedTo', 'demoVendorId', 'source'];
+    const rows = enquiries.map((e) =>
+      [e.id, e.createdAt, e.name, e.restaurantName, e.phone, e.email, e.restaurantType, e.tableCount, e.city, e.preferredDemoDate, e.preferredContactMethod, e.currentSystem, e.selectedPlanId, e.status, e.priority, e.adminNotes, e.assignedTo, e.demoVendorId, e.source].map(esc).join(',')
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="demo-enquiries.csv"');
+    res.send([header.join(','), ...rows].join('\n'));
+  });
+
+  app.get('/api/admin/saas/enquiries', requireSuperAdmin, async (req, res) => {
+    const result = await listDemoEnquiries({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      leadSource: typeof req.query.leadSource === 'string' ? req.query.leadSource : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      from: typeof req.query.from === 'string' ? req.query.from : undefined,
+      to: typeof req.query.to === 'string' ? req.query.to : undefined,
+      page: Number(req.query.page) || 1,
+      pageSize: Number(req.query.pageSize) || 20,
+    });
+    res.json(result);
+  });
+
+  app.get('/api/admin/saas/enquiries/:enquiryId', requireSuperAdmin, async (req, res) => {
+    const enquiry = await getDemoEnquiry(req.params.enquiryId);
+    if (!enquiry) {
+      res.status(404).json({ error: 'Enquiry not found' });
+      return;
+    }
+    res.json({ enquiry });
+  });
+
+  app.patch('/api/admin/saas/enquiries/:enquiryId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const body = req.body as {
+      status?: DemoEnquiryStatus;
+      priority?: 'low' | 'normal' | 'high';
+      adminNotes?: string;
+      assignedTo?: string;
+      statusNote?: string;
+      leadSource?: LeadSource;
+    };
+    if (body.status && !isValidEnquiryStatus(body.status)) {
+      res.status(400).json({ error: 'Invalid enquiry status.' });
+      return;
+    }
+    if (body.leadSource && !isValidLeadSource(body.leadSource)) {
+      res.status(400).json({ error: 'Invalid lead source.' });
+      return;
+    }
+    if (body.assignedTo !== undefined && body.assignedTo !== '' && !(await isPlatformAdmin(body.assignedTo))) {
+      res.status(400).json({ error: 'assignedTo must be a valid platform admin user id.' });
+      return;
+    }
+    const enquiry = await updateDemoEnquiry(req.params.enquiryId, body, req.authUser?.userId);
+    if (!enquiry) {
+      res.status(404).json({ error: 'Enquiry not found' });
+      return;
+    }
+    res.json({ enquiry });
+  });
+
+  app.delete('/api/admin/saas/enquiries/:enquiryId', requireSuperAdmin, async (req, res) => {
+    const deleted = await deleteDemoEnquiry(req.params.enquiryId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Enquiry not found' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  // =========================================================================
+  // LEAD MANAGEMENT (Phase 9.1) — DemoEnquiry is the canonical lead record.
+  // =========================================================================
+  app.get('/api/admin/saas/leads/stats', requireSuperAdmin, async (_req, res) => {
+    res.json({ stats: await getLeadStats() });
+  });
+
+  // Manually create a lead (super admin). Bypasses the public 24h dedupe window.
+  app.post('/api/admin/saas/leads', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const body = req.body as {
+      name?: string;
+      restaurantName?: string;
+      phone?: string;
+      email?: string;
+      restaurantType?: string;
+      tableCount?: number;
+      city?: string;
+      leadSource?: string;
+      preferredContactMethod?: 'phone' | 'email' | 'whatsapp';
+      currentSystem?: string;
+      selectedPlanId?: string;
+      message?: string;
+      priority?: 'low' | 'normal' | 'high';
+      adminNotes?: string;
+      assignedTo?: string;
+    };
+    const name = (body.name || '').trim();
+    const restaurantName = (body.restaurantName || '').trim();
+    const phone = (body.phone || '').trim();
+    const email = (body.email || '').trim().toLowerCase();
+    if (!name || !restaurantName || !phone || !email) {
+      res.status(400).json({ error: 'Name, restaurant name, phone and email are required.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (phone.replace(/\D/g, '').length < 8) {
+      res.status(400).json({ error: 'Please provide a valid phone number.' });
+      return;
+    }
+    if (body.leadSource && !isValidLeadSource(body.leadSource)) {
+      res.status(400).json({ error: 'Invalid lead source.' });
+      return;
+    }
+    if (body.assignedTo && !(await isPlatformAdmin(body.assignedTo))) {
+      res.status(400).json({ error: 'assignedTo must be a valid platform admin user id.' });
+      return;
+    }
+    const plan = body.selectedPlanId ? await getSubscriptionPlan(body.selectedPlanId) : undefined;
+    if (body.selectedPlanId && !plan) {
+      res.status(400).json({ error: 'Selected plan not found.' });
+      return;
+    }
+    const lead = await createDemoEnquiry(
+      {
+        name,
+        restaurantName,
+        phone,
+        email,
+        restaurantType: body.restaurantType,
+        tableCount: body.tableCount,
+        city: body.city,
+        preferredContactMethod: body.preferredContactMethod,
+        currentSystem: body.currentSystem,
+        selectedPlanId: plan?.id,
+        message: body.message,
+        leadSource: (body.leadSource as DemoEnquiry['leadSource']) || 'other',
+        priority: body.priority,
+        adminNotes: body.adminNotes,
+      },
+      { manual: true, actorId: req.authUser?.userId }
+    );
+    if (!lead) {
+      res.status(500).json({ error: 'Failed to create lead.' });
+      return;
+    }
+    if (body.assignedTo) {
+      await updateDemoEnquiry(lead.id, { assignedTo: body.assignedTo }, req.authUser?.userId);
+      lead.assignedTo = body.assignedTo;
+    }
+    res.status(201).json({ lead });
+  });
+
+  // Convert a lead directly into a paying customer: creates the vendor
+  // account (requiresSubscription) and optionally assigns a plan.
+  app.post('/api/admin/saas/leads/:enquiryId/convert-customer', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const enquiry = await getDemoEnquiry(req.params.enquiryId);
+    if (!enquiry) {
+      res.status(404).json({ error: 'Lead not found' });
+      return;
+    }
+    if (isLeadConverted(enquiry)) {
+      res.status(409).json({
+        error: 'This lead is already converted.',
+        vendorId: enquiry.demoVendorId,
+        subscriptionId: enquiry.convertedSubscriptionId,
+      });
+      return;
+    }
+    const body = req.body as {
+      planId?: string;
+      billingInterval?: BillingInterval;
+      username?: string;
+      email?: string;
+      password?: string;
+      tableCount?: number;
+    };
+    const plan = body.planId ? await getSubscriptionPlan(body.planId) : undefined;
+    if (body.planId && !plan) {
+      res.status(400).json({ error: 'Plan not found.' });
+      return;
+    }
+    if (body.billingInterval && !['monthly', 'quarterly', 'half_yearly', 'annual', 'one_time'].includes(body.billingInterval)) {
+      res.status(400).json({ error: 'Invalid billing interval.' });
+      return;
+    }
+
+    const suffix = Date.now().toString(36);
+    const slugBase = enquiry.restaurantName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'restaurant';
+    let slug = `${slugBase}-${suffix}`;
+    if (await getVendorBySlug(slug)) slug = `${slugBase}-${suffix}-${Math.random().toString(36).slice(2, 5)}`;
+    const username = (body.username || `${slugBase}.${suffix}`).trim().toLowerCase();
+    const email = (body.email || enquiry.email || `owner+${suffix}@tablecraft.local`).trim().toLowerCase();
+    const password = body.password || `Cust-${Math.random().toString(36).slice(2, 10)}!Tc`;
+
+    const credCheck = await findVendorByCredential(username) || await findVendorByCredential(email);
+    if (credCheck) {
+      res.status(409).json({ error: 'Generated credentials collide with an existing account. Retry.' });
+      return;
+    }
+
+    const vendorId = `v-${suffix}`;
+    const now = new Date().toISOString();
+    const tableTotal = Math.min(Math.max(Number(body.tableCount) || enquiry.tableCount || 6, 1), 60);
+
+    const customerVendor: Vendor = {
+      id: vendorId,
+      slug,
+      status: 'active',
+      loginEmail: email,
+      loginUsername: username,
+      passwordHash: hashPassword(password),
+      requiresSubscription: true,
+      entitlements: {
+        whatsappAlerts: true,
+        emailAlerts: true,
+        collectPhone: true,
+        collectEmail: true,
+        sidebarModules: allModulesEnabled(),
+      },
+      settings: {
+        restaurantName: enquiry.restaurantName,
+        logoUrl: '',
+        tagline: 'Freshly prepared dishes & effortless table ordering',
+        cuisineType: enquiry.restaurantType || 'Modern Dining',
+        phone: enquiry.phone || '+91 98000 00000',
+        supportEmail: email,
+        address: enquiry.city ? `${enquiry.city}` : 'City Center',
+        gstin: '29CUS0000A1Z5',
+        currencySymbol: '₹',
+        taxPercentage: 5,
+        primaryColor: '#0F172A',
+        secondaryColor: '#0D9488',
+        themeMode: 'light',
+        heroBannerUrl: '/src/assets/images/hero_bistro_banner_1796549760024.jpg',
+        openingHours: '10:00 AM – 11:00 PM Daily',
+        vendorWhatsappEnabled: true,
+        vendorEmailEnabled: true,
+        orderTypes: defaultOrderTypes(),
+        paymentMethods: defaultPaymentMethods(`${slug.replace(/[^a-z0-9]/g, '')}@upi`),
+        seo: defaultVendorSeo(enquiry.restaurantName, enquiry.restaurantType || 'Modern Dining', '', ''),
+        menuCategories: ['Starters', 'Main Course', 'Beverages'],
+        specialOffers: [],
+        offerPopup: { ...defaultVendorOfferPopup(enquiry.restaurantName, slug, ''), enabled: false },
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const initialTables: DiningTable[] = Array.from({ length: tableTotal }, (_, i) => ({
+      id: `t-${vendorId}-${i + 1}`,
+      vendorId,
+      number: `T${i + 1}`,
+      label: `Table ${i + 1}`,
+      capacity: i % 2 === 0 ? 4 : 2,
+      zone: 'Main Hall',
+      status: 'vacant',
+      activeOrderIds: [],
+    }));
+
+    const created = await addVendor(customerVendor, initialTables, []);
+
+    // Optional plan assignment — paymentStatus 'manual' = admin-confirmed,
+    // never counted as collected revenue (Phase 9.8 tracks real payments).
+    const subscription = plan
+      ? await assignSubscription(vendorId, {
+          planId: plan.id,
+          billingInterval: body.billingInterval || 'monthly',
+          status: 'active',
+          isTrial: false,
+          paymentStatus: 'manual',
+          adminNotes: `Lead ${enquiry.id} converted to customer`,
+        }, req.authUser?.userId)
+      : null;
+
+    await markEnquiryConverted(enquiry.id, vendorId, req.authUser?.userId, subscription?.id);
+    await recordSubscriptionHistory({
+      vendorId,
+      action: 'converted',
+      toPlanId: plan?.id,
+      actorId: req.authUser?.userId,
+      notes: `Lead ${enquiry.id} (${enquiry.restaurantName}) converted to customer account`,
+    });
+    invalidateEntitlementsCache(vendorId);
+    broadcastEvent({ type: 'vendor:created', vendorId, payload: created }, ['admin']);
+
+    res.status(201).json({
+      vendor: sanitizeVendor(created),
+      subscription,
+      credentials: { username, email, password }, // shown once to the admin
+    });
+  });
+
+  // ---- Demo account provisioning & conversion ----
+  app.post('/api/admin/saas/enquiries/:enquiryId/provision-demo', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const enquiry = await getDemoEnquiry(req.params.enquiryId);
+    if (!enquiry) {
+      res.status(404).json({ error: 'Enquiry not found' });
+      return;
+    }
+    if (enquiry.demoVendorId) {
+      res.status(409).json({ error: 'A demo account was already provisioned for this enquiry.', vendorId: enquiry.demoVendorId });
+      return;
+    }
+    const body = req.body as {
+      planId?: string;
+      accessDays?: number;
+      username?: string;
+      email?: string;
+      password?: string;
+      tableCount?: number;
+      sampleData?: boolean;
+    };
+
+    const plan = body.planId ? await getSubscriptionPlan(body.planId) : undefined;
+    if (body.planId && !plan) {
+      res.status(400).json({ error: 'Plan not found.' });
+      return;
+    }
+
+    const saas = await getSaasSettings();
+    const accessDays = Math.max(1, Math.min(90, Math.floor(Number(body.accessDays) || saas.demoAccessDays)));
+
+    // Generate isolated demo credentials (never publicly exposed defaults).
+    const suffix = Date.now().toString(36);
+    const restaurantName = `${enquiry.restaurantName} (Demo)`;
+    const slugBase = enquiry.restaurantName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'demo';
+    let slug = `${slugBase}-demo-${suffix}`;
+    if (await getVendorBySlug(slug)) slug = `${slugBase}-demo-${suffix}-${Math.random().toString(36).slice(2, 5)}`;
+    const username = (body.username || `demo.${slugBase}.${suffix}`).trim().toLowerCase();
+    const email = (body.email || `demo+${suffix}@tablecraft.local`).trim().toLowerCase();
+    const password = body.password || `Demo-${Math.random().toString(36).slice(2, 10)}!Tc`;
+
+    const credCheck = await findVendorByCredential(username) || await findVendorByCredential(email);
+    if (credCheck) {
+      res.status(409).json({ error: 'Generated demo credentials collide with an existing account. Retry.' });
+      return;
+    }
+
+    const vendorId = `v-demo-${suffix}`;
+    const now = new Date().toISOString();
+    const tableTotal = Math.min(Math.max(Number(body.tableCount) || enquiry.tableCount || 6, 1), 30);
+
+    const demoVendor: Vendor = {
+      id: vendorId,
+      slug,
+      status: 'active',
+      loginEmail: email,
+      loginUsername: username,
+      passwordHash: hashPassword(password),
+      requiresSubscription: true,
+      entitlements: {
+        whatsappAlerts: true,
+        emailAlerts: true,
+        collectPhone: true,
+        collectEmail: true,
+        sidebarModules: allModulesEnabled(),
+      },
+      settings: {
+        restaurantName,
+        logoUrl: '',
+        tagline: 'Interactive product demo — sample data only',
+        cuisineType: enquiry.restaurantType || 'Modern Dining',
+        phone: enquiry.phone || '+91 98000 00000',
+        supportEmail: 'demo@tablecraft.local',
+        address: enquiry.city ? `${enquiry.city}` : 'Demo City',
+        gstin: '29DEM0000A1Z5',
+        currencySymbol: '₹',
+        taxPercentage: 5,
+        primaryColor: '#0F172A',
+        secondaryColor: '#0D9488',
+        themeMode: 'light',
+        heroBannerUrl: '/src/assets/images/hero_bistro_banner_1796549760024.jpg',
+        openingHours: '10:00 AM – 11:00 PM Daily',
+        vendorWhatsappEnabled: true,
+        vendorEmailEnabled: true,
+        orderTypes: defaultOrderTypes(),
+        paymentMethods: defaultPaymentMethods(`${slug.replace(/[^a-z0-9]/g, '')}@upi`),
+        seo: defaultVendorSeo(restaurantName, enquiry.restaurantType || 'Modern Dining', 'Interactive product demo', ''),
+        menuCategories: ['Starters', 'Main Course', 'Beverages'],
+        specialOffers: [],
+        offerPopup: { ...defaultVendorOfferPopup(restaurantName, slug, ''), enabled: false },
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const initialTables: DiningTable[] = Array.from({ length: tableTotal }, (_, i) => ({
+      id: `t-${vendorId}-${i + 1}`,
+      vendorId,
+      number: `T${i + 1}`,
+      label: `Table ${i + 1}`,
+      capacity: i % 2 === 0 ? 4 : 2,
+      zone: 'Demo Hall',
+      status: 'vacant',
+      activeOrderIds: [],
+    }));
+
+    const created = await addVendor(demoVendor, initialTables, []);
+
+    // Demo subscription: expires automatically after accessDays.
+    const subscription = await assignSubscription(vendorId, {
+      planId: plan?.id,
+      billingInterval: 'monthly',
+      status: 'trial',
+      isTrial: true,
+      isDemo: true,
+      demoAccessDays: accessDays,
+      paymentStatus: 'trial',
+      adminNotes: `Demo account provisioned from enquiry ${enquiry.id}`,
+    }, req.authUser?.userId);
+
+    if (body.sampleData) {
+      const samples: Partial<MenuItem>[] = [
+        { name: 'Woodfire Margherita Pizza', description: 'San Marzano tomato, fresh mozzarella, basil', category: 'Main Course', price: 349, dietary: 'veg', available: true, prepTimeMins: 18, imageUrl: '/src/assets/images/dish_woodfire_pizza_1796549762097.jpg' },
+        { name: 'Truffle Pasta', description: 'Creamy truffle alfredo with parmesan', category: 'Main Course', price: 429, dietary: 'veg', available: true, prepTimeMins: 15, imageUrl: '/src/assets/images/dish_truffle_pasta_1796549761106.jpg' },
+        { name: 'Smash Burger', description: 'Double patty, cheddar, house sauce', category: 'Main Course', price: 299, dietary: 'non_veg', available: true, prepTimeMins: 12, imageUrl: '/src/assets/images/dish_smash_burger_1796549761486.jpg' },
+        { name: 'Matcha Latte', description: 'Ceremonial grade matcha, oat milk', category: 'Beverages', price: 179, dietary: 'vegan', available: true, prepTimeMins: 5, imageUrl: '/src/assets/images/dish_matcha_latte_1796549760961.jpg' },
+      ];
+      for (const s of samples) {
+        await addMenuItem({
+          id: `mi-${vendorId}-${Math.random().toString(36).slice(2, 8)}`,
+          vendorId,
+          name: s.name!,
+          description: s.description || '',
+          category: s.category || 'Main Course',
+          price: s.price || 0,
+          dietary: (s.dietary as DietaryType) || 'veg',
+          dietaryTags: [],
+          imageUrl: s.imageUrl || '',
+          available: true,
+          prepTimeMins: s.prepTimeMins || 10,
+          modifiers: [],
+        });
+      }
+    }
+
+    await markEnquiryDemoProvisioned(enquiry.id, vendorId, req.authUser?.userId);
+    invalidateEntitlementsCache(vendorId);
+    broadcastEvent({ type: 'vendor:created', vendorId, payload: created }, ['admin']);
+
+    res.status(201).json({
+      vendor: sanitizeVendor(created),
+      subscription,
+      demoAccessDays: accessDays,
+      credentials: { username, email, password }, // shown once to the admin
+    });
+  });
+
+  app.post('/api/admin/saas/enquiries/:enquiryId/convert', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const enquiry = await getDemoEnquiry(req.params.enquiryId);
+    if (!enquiry) {
+      res.status(404).json({ error: 'Enquiry not found' });
+      return;
+    }
+    const vendorId = enquiry.demoVendorId || (req.body as { vendorId?: string }).vendorId;
+    if (!vendorId) {
+      res.status(400).json({ error: 'No demo vendor linked to this enquiry. Provision a demo account first or pass vendorId.' });
+      return;
+    }
+    const vendor = await getVendorById(vendorId);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const body = req.body as { planId?: string; billingInterval?: BillingInterval; periodDays?: number; paymentStatus?: 'unpaid' | 'paid' | 'manual' };
+    if (!body.planId) {
+      res.status(400).json({ error: 'planId is required to convert to a paid plan.' });
+      return;
+    }
+    const plan = await getSubscriptionPlan(body.planId);
+    if (!plan) {
+      res.status(400).json({ error: 'Plan not found.' });
+      return;
+    }
+    const subscription = await assignSubscription(vendorId, {
+      planId: plan.id,
+      billingInterval: body.billingInterval || 'monthly',
+      status: 'active',
+      isTrial: false,
+      isDemo: false,
+      periodDays: body.periodDays,
+      paymentStatus: body.paymentStatus || 'manual', // manual activation only — no fake payment confirmation
+      adminNotes: `Converted from demo enquiry ${enquiry.id}`,
+    }, req.authUser?.userId);
+    await supersedeDemoSubscriptions(vendorId, req.authUser?.userId, `Demo enquiry ${enquiry.id} converted to paid subscription`);
+    await recordSubscriptionHistory({
+      vendorId,
+      action: 'converted',
+      toPlanId: plan.id,
+      actorId: req.authUser?.userId,
+      notes: `Demo enquiry ${enquiry.id} converted to paid subscription`,
+    });
+    await markEnquiryConverted(enquiry.id, vendorId, req.authUser?.userId);
+    invalidateEntitlementsCache(vendorId);
+    res.json({ subscription });
+  });
+
+  // =========================================================================
+  // SAAS CRON (Vercel Cron → persistent Mongo-backed job processor)
+  // =========================================================================
+  // Invoked by Vercel Cron (vercel.json) or manually with CRON_SECRET.
+  // Vercel automatically sends `Authorization: Bearer $CRON_SECRET`.
+  app.get('/api/cron/saas', async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret || secret.trim().length < 16) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    const auth = req.headers.authorization || '';
+    const provided = auth.startsWith('Bearer ') ? auth.slice(7).trim() : String(req.headers['x-cron-secret'] || '').trim();
+    const providedBuf = Buffer.from(provided);
+    const secretBuf = Buffer.from(secret);
+    const ok = providedBuf.length === secretBuf.length && crypto.timingSafeEqual(providedBuf, secretBuf);
+    if (!ok) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    try {
+      const result = await runSaasScheduledJobs('vercel-cron');
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('SaaS cron job failed:', (err as Error).message);
+      res.status(500).json({ ok: false, error: 'Job failed — see server logs.' });
+    }
+  });
+
+  // =========================================================================
+  // PUBLIC SAAS ENDPOINTS (pricing + demo enquiries)
+  // =========================================================================
+  app.get('/api/public/pricing', async (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+    res.json(await getPublicPricingPayload());
+  });
+
+  // Persistent rate limit (MongoDB-backed — shared across serverless instances).
+  app.post('/api/public/demo-enquiries', async (req, res) => {
+    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('demo-enquiry', ip, 5, 10 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    // Honeypot: bots fill hidden "website" field.
+    if (typeof body.website === 'string' && body.website.trim()) {
+      res.status(201).json({ ok: true });
+      return;
+    }
+
+    const str = (v: unknown, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+    const name = str(body.name, 120);
+    const restaurantName = str(body.restaurantName, 160);
+    const phone = str(body.phone, 30);
+    const email = str(body.email, 160).toLowerCase();
+    if (!name || !restaurantName || !phone || !email) {
+      res.status(400).json({ error: 'Name, restaurant name, phone and email are required.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (phone.replace(/\D/g, '').length < 8) {
+      res.status(400).json({ error: 'Please provide a valid phone number.' });
+      return;
+    }
+
+    const enquiry = await createDemoEnquiry({
+      name,
+      restaurantName,
+      phone,
+      email,
+      restaurantType: str(body.restaurantType, 80) || undefined,
+      tableCount: Number(body.tableCount) || undefined,
+      city: str(body.city, 80) || undefined,
+      preferredDemoDate: str(body.preferredDemoDate, 40) || undefined,
+      preferredContactMethod: ['phone', 'email', 'whatsapp'].includes(String(body.preferredContactMethod))
+        ? (body.preferredContactMethod as 'phone' | 'email' | 'whatsapp')
+        : undefined,
+      currentSystem: str(body.currentSystem, 120) || undefined,
+      selectedPlanId: str(body.selectedPlanId, 60) || undefined,
+      message: str(body.message, 2000) || undefined,
+      source: str(body.source, 60) || 'landing_page',
+    });
+
+    if (!enquiry) {
+      // Duplicate within 24h — acknowledge silently to avoid leaking/enumeration.
+      res.status(201).json({ ok: true, duplicate: true });
+      return;
+    }
+    res.status(201).json({ ok: true, enquiryId: enquiry.id });
+  });
+
   app.get('/api/realtime/events', async (req, res) => {
     const rawRooms = typeof req.query.rooms === 'string' ? req.query.rooms.split(',') : [];
     const sinceTs = Number(req.query.since);
@@ -2841,6 +4476,8 @@ function configureApp(app: express.Express): void {
       paymentGateway: 'cash',
     });
 
+    void trackFeatureUsage(vendor.id, 'online_ordering', 'order_placed');
+    void trackFeatureUsage(vendor.id, 'order_management', 'order_placed');
     res.status(201).json({ order, bill });
   });
 
@@ -3053,6 +4690,7 @@ function configureApp(app: express.Express): void {
       return;
     }
     const vendor = await getVendorById(order.vendorId);
+    void trackFeatureUsage(order.vendorId, 'order_tracking', 'viewed');
     res.json({
       order,
       vendor: vendor ? buildPublicVendorProfile(vendor) : null,
@@ -3094,6 +4732,15 @@ function configureApp(app: express.Express): void {
 
 async function startLocalServer(app: express.Express, server: http.Server): Promise<void> {
   await ensureStoreInitialized();
+
+  // Local dev fallback: same persistent job processor as the Vercel Cron
+  // endpoint — the Mongo lock makes overlap with cron invocations safe.
+  const sweep = setInterval(() => {
+    void runSaasScheduledJobs('local-timer').catch((err) =>
+      console.error('SaaS scheduled jobs failed:', (err as Error).message)
+    );
+  }, 60 * 60 * 1000);
+  sweep.unref?.();
 
   // =========================================================================
   // VITE DEV / PRODUCTION STATIC HOSTING
@@ -3149,6 +4796,12 @@ if (!process.env.VERCEL) {
 }
 
 export default server;
+
+// Express 4 does not forward async route errors; without this handler a single
+// failed request would crash the whole process.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason);
+});
 
 if (!process.env.VERCEL) {
   startLocalServer(app, server).catch((err) => {

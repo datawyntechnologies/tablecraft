@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiUrl } from '../api';
 import { useWebSocket } from '../hooks/useWebSocket';
-import type { PlatformSettings, PublicVendorProfile } from '../shared/types';
+import type { PlatformSettings, PublicPricingPayload, PublicVendorProfile } from '../shared/types';
 
 const PLATFORM_STORAGE_KEY = 'tc_platform_cache_v1';
 const VENDORS_STORAGE_KEY = 'tc_vendors_cache_v1';
@@ -67,6 +67,8 @@ interface PlatformContextValue {
   platform: PlatformSettings;
   vendors: PublicVendorProfile[];
   vendorsLoading: boolean;
+  /** Public SaaS pricing/landing/demo configuration (GET /api/public/pricing). */
+  saasPublic: PublicPricingPayload | null;
   setPlatform: (next: PlatformSettings) => void;
   refreshPlatform: () => Promise<void>;
   refreshVendors: () => Promise<void>;
@@ -76,6 +78,7 @@ const PlatformContext = createContext<PlatformContextValue>({
   platform: DEFAULT_PLATFORM,
   vendors: [],
   vendorsLoading: true,
+  saasPublic: null,
   setPlatform: () => {},
   refreshPlatform: async () => {},
   refreshVendors: async () => {},
@@ -85,6 +88,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [platform, setPlatformState] = useState<PlatformSettings>(readCachedPlatform);
   const [vendors, setVendorsState] = useState<PublicVendorProfile[]>(readCachedVendors);
   const [vendorsLoading, setVendorsLoading] = useState<boolean>(() => readCachedVendors().length === 0);
+  const [saasPublic, setSaasPublic] = useState<PublicPricingPayload | null>(null);
 
   const setPlatform = useCallback((next: PlatformSettings) => {
     setPlatformState(next);
@@ -131,9 +135,21 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshSaasPublic = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/public/pricing'));
+      if (res.ok) {
+        const data = (await res.json()) as PublicPricingPayload;
+        setSaasPublic(data);
+      }
+    } catch {
+      // Pricing section simply stays hidden on failure — non-fatal.
+    }
+  }, []);
+
   useEffect(() => {
-    void Promise.all([refreshPlatform(), refreshVendors()]);
-  }, [refreshPlatform, refreshVendors]);
+    void Promise.all([refreshPlatform(), refreshVendors(), refreshSaasPublic()]);
+  }, [refreshPlatform, refreshVendors, refreshSaasPublic]);
 
   // Sync platform theme colors to global CSS variables used across the public site & dashboards
   useEffect(() => {
@@ -155,8 +171,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   });
 
   const value = useMemo(
-    () => ({ platform, vendors, vendorsLoading, setPlatform, refreshPlatform, refreshVendors }),
-    [platform, vendors, vendorsLoading, setPlatform, refreshPlatform, refreshVendors]
+    () => ({ platform, vendors, vendorsLoading, saasPublic, setPlatform, refreshPlatform, refreshVendors }),
+    [platform, vendors, vendorsLoading, saasPublic, setPlatform, refreshPlatform, refreshVendors]
   );
 
   return (

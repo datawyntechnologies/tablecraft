@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { PlatformProvider } from './context/PlatformContext';
+import { DemoEnquiryProvider } from './context/DemoEnquiryContext';
 import { VendorWorkspaceProvider } from './context/VendorWorkspaceContext';
 import LandingPage from './pages/LandingPage';
 import RestaurantsPage from './pages/RestaurantsPage';
@@ -14,6 +15,7 @@ import AdminDashboardPage from './pages/AdminDashboardPage';
 import AdminRolesPage from './pages/AdminRolesPage';
 import AdminOffersPage from './pages/AdminOffersPage';
 import AdminSettingsPage from './pages/AdminSettingsPage';
+import AdminSaasPage from './pages/AdminSaasPage';
 import VendorOverviewPage from './pages/vendor/VendorOverviewPage';
 import VendorOrdersPage from './pages/vendor/VendorOrdersPage';
 import VendorPosPage from './pages/vendor/VendorPosPage';
@@ -26,6 +28,7 @@ import VendorReviewsPage from './pages/vendor/VendorReviewsPage';
 import VendorAnalyticsPage from './pages/vendor/VendorAnalyticsPage';
 import VendorUsersPage from './pages/vendor/VendorUsersPage';
 import VendorSettingsPage from './pages/vendor/VendorSettingsPage';
+import VendorSubscriptionPage from './pages/vendor/VendorSubscriptionPage';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -51,6 +54,7 @@ function VendorRoutes() {
         <Route path="analytics" element={<VendorAnalyticsPage />} />
         <Route path="users" element={<VendorUsersPage />} />
         <Route path="settings" element={<VendorSettingsPage />} />
+        <Route path="subscription" element={<VendorSubscriptionPage />} />
         <Route path="*" element={<Navigate to="/vendor/dashboard" replace />} />
       </Routes>
     </VendorWorkspaceProvider>
@@ -61,6 +65,7 @@ export default function App() {
   return (
     <AuthProvider>
       <PlatformProvider>
+        <DemoEnquiryProvider>
         <BrowserRouter>
           <ScrollToTop />
           <Routes>
@@ -81,6 +86,7 @@ export default function App() {
             <Route path="/admin/offers" element={<AdminOffersPage />} />
             <Route path="/admin/roles-permissions" element={<AdminRolesPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />
+            <Route path="/admin/saas" element={<AdminSaasPage />} />
 
             {/* Isolated Vendor Console */}
             <Route path="/vendor/*" element={<VendorRoutes />} />
@@ -91,6 +97,7 @@ export default function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </BrowserRouter>
+        </DemoEnquiryProvider>
       </PlatformProvider>
     </AuthProvider>
   );

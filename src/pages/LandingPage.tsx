@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Bike,
+  CalendarCheck,
   Check,
   Clock,
   CreditCard,
@@ -25,6 +26,8 @@ import {
   PublicWebsiteNavbar,
 } from '../components/PublicWebsiteShell';
 import { SeoHead } from '../components/SeoHead';
+import { PricingSection } from '../components/PricingSection';
+import { useDemoCtaEnabled, useDemoEnquiry } from '../context/DemoEnquiryContext';
 import { usePlatform } from '../context/PlatformContext';
 
 const OFFER_FALLBACK_IMAGES = [
@@ -35,7 +38,9 @@ const OFFER_FALLBACK_IMAGES = [
 ];
 
 export default function LandingPage() {
-  const { platform, vendors, vendorsLoading: loading } = usePlatform();
+  const { platform, vendors, vendorsLoading: loading, saasPublic } = usePlatform();
+  const { openDemoEnquiry } = useDemoEnquiry();
+  const heroDemoEnabled = useDemoCtaEnabled('hero');
   const [offerPopupOpen, setOfferPopupOpen] = useState(false);
   const [heroOfferDismissed, setHeroOfferDismissed] = useState(false);
   const [selectedMode, setSelectedMode] = useState<OrderType>('dine_in');
@@ -313,6 +318,20 @@ export default function LandingPage() {
                     </div>
                   </div>
                 </div>
+
+                {/* Hero demo CTA (admin-configurable placement) */}
+                {heroDemoEnabled && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => openDemoEnquiry({ source: 'hero' })}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-white text-stone-950 text-xs sm:text-sm font-bold hover:bg-stone-100 transition-colors cursor-pointer shadow-lg"
+                    >
+                      <CalendarCheck className="w-4 h-4 text-[var(--tc-primary)]" />
+                      {saasPublic?.landing.demoCtaText || 'Get Free Demo'}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Right Column: Floating Special Offer Popup Preview Card on Desktop */}
@@ -624,6 +643,9 @@ export default function LandingPage() {
             </div>
           </section>
         </section>
+
+        {/* SaaS Pricing — fully controlled by Super Admin settings (Modes A/B/C) */}
+        <PricingSection />
       </main>
 
       <PublicWebsiteFooter />

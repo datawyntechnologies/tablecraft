@@ -256,6 +256,21 @@ export async function updatePlatformSettings(
     offerPopup: updates.offerPopup
       ? { ...(current.offerPopup || def.offerPopup!), ...updates.offerPopup }
       : current.offerPopup,
+    saas: updates.saas
+      ? ({
+          ...current.saas,
+          ...updates.saas,
+          pricing: { ...(current.saas?.pricing || {}), ...(updates.saas.pricing || {}) },
+          landing: {
+            ...current.saas?.landing,
+            ...updates.saas.landing,
+            demoCtaPlacements: {
+              ...current.saas?.landing?.demoCtaPlacements,
+              ...updates.saas.landing?.demoCtaPlacements,
+            },
+          },
+        } as NonNullable<PlatformSettings['saas']>)
+      : current.saas,
     updatedAt: new Date().toISOString(),
   };
   await PlatformSettingsModel.findOneAndUpdate(

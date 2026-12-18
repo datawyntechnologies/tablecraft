@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Building2,
+  CreditCard,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -44,6 +45,7 @@ export default function AdminLayout({
   const navItems = [
     { label: 'Overview', path: '/admin/dashboard', icon: LayoutDashboard },
     { label: 'Vendors & QR', path: '/admin/vendors', icon: Building2 },
+    { label: 'SaaS & Billing', path: '/admin/saas', icon: CreditCard },
     { label: 'Offers & Popups', path: '/admin/offers', icon: Tag },
     { label: 'Roles & Permissions', path: '/admin/roles-permissions', icon: ShieldCheck },
     { label: 'Platform Settings', path: '/admin/settings', icon: Settings },
