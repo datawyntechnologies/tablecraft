@@ -16,6 +16,7 @@ import {
   Home,
   LayoutGrid,
   MapPin,
+  MessageSquare,
   Minus,
   Phone,
   Plus,
@@ -211,6 +212,7 @@ export default function PublicQrMenuPage() {
   const [fbBusy, setFbBusy] = useState(false);
   const [fbError, setFbError] = useState('');
   const [fbDone, setFbDone] = useState(false);
+  const [fbDoneOrderId, setFbDoneOrderId] = useState<string | null>(null);
 
   // Customer-initiated order cancellation
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -610,7 +612,7 @@ export default function PublicQrMenuPage() {
   };
 
   const submitFeedback = async () => {
-    if (!vendor || fbRating < 1 || fbBusy) return;
+    if (!vendor || fbRating < 1 || fbBusy || trackedOrder?.status !== 'completed') return;
     setFbBusy(true);
     setFbError('');
     try {
@@ -622,6 +624,7 @@ export default function PublicQrMenuPage() {
           rating: fbRating,
           message: fbMessage.trim(),
           phone: fbPhone.trim() || undefined,
+          orderId: trackedOrder.id,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -630,6 +633,7 @@ export default function PublicQrMenuPage() {
         return;
       }
       setFbDone(true);
+      setFbDoneOrderId(trackedOrder.id);
       setFbName('');
       setFbRating(0);
       setFbMessage('');
@@ -640,6 +644,12 @@ export default function PublicQrMenuPage() {
       setFbBusy(false);
     }
   };
+
+  // Reviews are only accepted for a completed, not-yet-reviewed order.
+  const reviewEligible =
+    trackedOrder?.status === 'completed' &&
+    !trackedOrder.rating &&
+    trackedOrder.id !== fbDoneOrderId;
 
   const CANCEL_REASONS = [
     'Changed my mind',
@@ -2193,15 +2203,17 @@ export default function PublicQrMenuPage() {
                     Your review was submitted and will appear on this page once approved by the restaurant.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setFbDone(false)}
-                  className="ml-auto text-xs font-semibold text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
-                >
-                  Write another
-                </button>
+                {fbDoneOrderId !== trackedOrder?.id && (
+                  <button
+                    type="button"
+                    onClick={() => setFbDone(false)}
+                    className="ml-auto text-xs font-semibold text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
+                  >
+                    Write another
+                  </button>
+                )}
               </div>
-            ) : (
+            ) : reviewEligible ? (
               <div className="space-y-4">
                 <div>
                   <h3 className="font-display text-sm font-bold text-stone-900 dark:text-white">Share your experience</h3>
@@ -2261,6 +2273,15 @@ export default function PublicQrMenuPage() {
                     {fbBusy ? 'Submitting...' : 'Submit Review'}
                   </button>
                 </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3">
+                <MessageSquare className="w-6 h-6 text-stone-400 shrink-0" />
+                <p className="text-sm text-stone-600 dark:text-stone-300">
+                  {trackedOrder?.status === 'completed' && trackedOrder.rating
+                    ? 'You have already shared a review for this order.'
+                    : 'Place an order and complete it to share a review with the restaurant.'}
+                </p>
               </div>
             )}
           </div>

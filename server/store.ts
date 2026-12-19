@@ -940,6 +940,34 @@ export async function listReviews(vendorId: string): Promise<Review[]> {
   return domMany<Review>(docs as AnyDoc[]);
 }
 
+/** Only published reviews, newest first — bounded for public display. */
+export async function listPublishedReviews(vendorId: string, limit = 50): Promise<Review[]> {
+  const docs = await ReviewModel.find({ vendorId, status: 'published' })
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit)
+    .lean();
+  return domMany<Review>(docs as AnyDoc[]);
+}
+
+/** Aggregate stats over ALL published reviews without loading them. */
+export async function getPublishedReviewStats(vendorId: string): Promise<{ average: number; count: number }> {
+  const [row] = await ReviewModel.aggregate<{ _id: null; sum: number; count: number }>([
+    { $match: { vendorId, status: 'published' } },
+    { $group: { _id: null, sum: { $sum: '$rating' }, count: { $sum: 1 } } },
+  ]);
+  const count = row?.count || 0;
+  return { average: count ? Number(((row?.sum || 0) / count).toFixed(1)) : 0, count };
+}
+
+/** Reviews created at/after `sinceIso` — bounded window for duplicate checks. */
+export async function listRecentReviews(vendorId: string, sinceIso: string, limit = 100): Promise<Review[]> {
+  const docs = await ReviewModel.find({ vendorId, createdAt: { $gte: sinceIso } })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .lean();
+  return domMany<Review>(docs as AnyDoc[]);
+}
+
 export async function getReviewById(reviewId: string): Promise<Review | undefined> {
   const d = await ReviewModel.findById(reviewId).lean();
   return dom<Review>(d as AnyDoc);

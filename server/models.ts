@@ -381,6 +381,7 @@ const ReviewSchema = new Schema(
   { timestamps: false, versionKey: false }
 );
 ReviewSchema.index({ vendorId: 1, status: 1, createdAt: -1 });
+ReviewSchema.index({ vendorId: 1, createdAt: -1 });
 ReviewSchema.index(
   { vendorId: 1, orderId: 1 },
   { unique: true, partialFilterExpression: { orderId: { $exists: true, $type: 'string' } } }

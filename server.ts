@@ -68,6 +68,7 @@ import {
   getOrderByIdGlobal,
   getPlatformAnalytics,
   getPlatformSettings,
+  getPublishedReviewStats,
   getPublicCache,
   getPublicPlatformJsonCache,
   getPublicVendorsListJsonCache,
@@ -87,6 +88,8 @@ import {
   listNotificationLogs,
   listNotificationTemplates,
   listOrders,
+  listPublishedReviews,
+  listRecentReviews,
   listReviews,
   listTables,
   listVendorRoles,
@@ -4360,22 +4363,18 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Restaurant storefront not found.' });
       return;
     }
-    const [menuItems, tables, allReviews] = await Promise.all([
+    const [menuItems, tables, publishedReviews, reviewStats] = await Promise.all([
       listMenuItems(vendor.id),
       listTables(vendor.id),
-      listReviews(vendor.id),
+      listPublishedReviews(vendor.id, 50),
+      getPublishedReviewStats(vendor.id),
     ]);
-    const publishedReviews = allReviews.filter((r) => r.status === 'published');
-    const ratingSum = publishedReviews.reduce((s, r) => s + r.rating, 0);
     const payload = {
       vendor: buildPublicVendorProfile(vendor),
       menuItems,
       tables: tables.map((t) => ({ id: t.id, number: t.number, label: t.label, zone: t.zone })),
-      reviews: publishedReviews.slice(0, 50).map(publicReviewPayload),
-      reviewSummary: {
-        average: publishedReviews.length ? Number((ratingSum / publishedReviews.length).toFixed(1)) : 0,
-        count: publishedReviews.length,
-      },
+      reviews: publishedReviews.map(publicReviewPayload),
+      reviewSummary: reviewStats,
     };
     const json = setPublicCache(req.params.slug, payload);
     res.type('application/json').send(json);
@@ -4481,7 +4480,8 @@ function configureApp(app: express.Express): void {
     res.status(201).json({ order, bill });
   });
 
-  // Direct customer feedback (no order required) — always lands as pending
+  // Customer review — only accepted against a completed order for this vendor.
+  // Always lands as pending in the vendor dashboard.
   app.post('/api/public/vendors/:slug/reviews', async (req, res) => {
     const vendor = await getVendorBySlug(req.params.slug);
     if (!vendor) {
@@ -4499,7 +4499,27 @@ function configureApp(app: express.Express): void {
       message?: string;
       phone?: string;
       email?: string;
+      orderId?: string;
     };
+    const orderId = typeof body.orderId === 'string' ? body.orderId.trim().slice(0, 80) : '';
+    if (!orderId) {
+      res.status(400).json({ error: 'Reviews can only be submitted for a completed order.' });
+      return;
+    }
+    const order = await getOrderByIdGlobal(orderId);
+    if (!order || order.vendorId !== vendor.id) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.status !== 'completed') {
+      res.status(400).json({ error: 'Reviews are only accepted after the order is completed.' });
+      return;
+    }
+    if (await findReviewByOrderId(vendor.id, order.id)) {
+      res.status(409).json({ error: 'A review has already been submitted for this order.' });
+      return;
+    }
+
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
     const rating = Number(body.rating);
     const message = sanitizeReviewMessage(body.message, 1000);
@@ -4519,13 +4539,13 @@ function configureApp(app: express.Express): void {
       return;
     }
 
-    // Spam / duplicate guard: same identifier + same message within 15 minutes
-    const existing = await listReviews(vendor.id);
-    const cutoff = Date.now() - 15 * 60 * 1000;
+    // Spam / duplicate guard: same identifier + same message within 15 minutes.
+    // Bounded query — only reviews from the last 15 minutes are inspected.
+    const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    const existing = await listRecentReviews(vendor.id, cutoffIso, 100);
     const norm = (s?: string) => (s || '').trim().toLowerCase();
     const dup = existing.find(
       (r) =>
-        Date.parse(r.createdAt) >= cutoff &&
         norm(r.message) === norm(message) &&
         (norm(r.customerPhone) === norm(phone) || norm(r.customerEmail) === norm(email) || norm(r.customerName) === norm(name))
     );
@@ -4538,6 +4558,7 @@ function configureApp(app: express.Express): void {
     const review: Review = {
       id: `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       vendorId: vendor.id,
+      orderId: order.id,
       customerName: name,
       customerPhone: phone || undefined,
       customerEmail: email || undefined,
