@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Ban,
   CheckCircle2,
@@ -607,9 +608,20 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Create / Edit Vendor Slide-Over Drawer */}
+      <AnimatePresence>
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-xl bg-white h-full border-l border-slate-200 flex flex-col">
+        <motion.div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex justify-end"
+          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
+          onClick={() => setDrawerOpen(false)}
+        >
+          <motion.div
+            className="w-full max-w-xl bg-white h-full border-l border-slate-200 flex flex-col"
+            initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }}
+            transition={{ type: 'tween', duration: 0.28, ease: [0.32, 0.72, 0, 1] }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-slate-950">
                 {editingVendor ? `Edit ${editingVendor.settings.restaurantName}` : 'Provision New Restaurant'}
@@ -858,9 +870,10 @@ export default function AdminDashboardPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {qrTarget && (
         <QrModal

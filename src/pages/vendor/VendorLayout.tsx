@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   BarChart3,
   BellRing,
@@ -54,6 +54,7 @@ let savedVendorCollapsed = false;
 let savedVendorHoverExpanded = false;
 
 export default function VendorLayout({ moduleKey, title, children }: VendorLayoutProps) {
+  const reduceMotion = useReducedMotion();
   const { user, logout, can } = useAuth();
   const {
     vendor,
@@ -461,7 +462,15 @@ export default function VendorLayout({ moduleKey, title, children }: VendorLayou
               <span className="shrink-0 font-bold underline underline-offset-2">Subscription</span>
             </Link>
           )}
-          <div className="min-w-0">{children}</div>
+          <motion.div
+            key={location.pathname}
+            initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="min-w-0"
+          >
+            {children}
+          </motion.div>
         </main>
       </div>
 

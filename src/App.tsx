@@ -4,6 +4,7 @@ import { AuthProvider } from './context/AuthContext';
 import { PlatformProvider } from './context/PlatformContext';
 import { DemoEnquiryProvider } from './context/DemoEnquiryContext';
 import { VendorWorkspaceProvider } from './context/VendorWorkspaceContext';
+import { ToastProvider } from './components/Toast';
 import LandingPage from './pages/LandingPage';
 import RestaurantsPage from './pages/RestaurantsPage';
 import OffersPage from './pages/OffersPage';
@@ -66,6 +67,7 @@ export default function App() {
     <AuthProvider>
       <PlatformProvider>
         <DemoEnquiryProvider>
+        <ToastProvider>
         <BrowserRouter>
           <ScrollToTop />
           <Routes>
@@ -74,10 +76,10 @@ export default function App() {
             <Route path="/offers" element={<OffersPage />} />
             <Route path="/about" element={<AboutPage />} />
 
-            {/* Authentication Portals */}
-            <Route path="/login" element={<LoginPage portal="vendor" />} />
-            <Route path="/vendor/login" element={<LoginPage portal="vendor" />} />
-            <Route path="/admin/login" element={<LoginPage portal="admin" />} />
+            {/* Unified sign-in — role is resolved server-side after auth */}
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/vendor/login" element={<LoginPage />} />
+            <Route path="/admin/login" element={<LoginPage />} />
 
             {/* Super Admin Console */}
             <Route path="/admin/dashboard" element={<AdminOverviewPage />} />
@@ -97,6 +99,7 @@ export default function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </BrowserRouter>
+        </ToastProvider>
         </DemoEnquiryProvider>
       </PlatformProvider>
     </AuthProvider>

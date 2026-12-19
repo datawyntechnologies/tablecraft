@@ -1,0 +1,20 @@
+import 'dotenv/config';
+import mongoose from 'mongoose';
+await mongoose.connect(process.env.MONGODB_URI!);
+const db = mongoose.connection.db!;
+// Orphaned subscription vendor
+console.log('sub for missing vendor v-demo-mxt7fr07:');
+console.log(await db.collection('subscriptions').findOne({_id:'sub-mxt7frmw-cnzrlu'}));
+console.log('\nhistory for missing vendors:');
+for (const d of await db.collection('subscriptionHistory').find({}).toArray()) console.log(' ', d._id, d.vendorId, d.action, (d.notes||'').slice(0,80));
+console.log('\nplanRecommendation orphan:');
+console.log(await db.collection('planRecommendations').findOne({}));
+console.log('\nnotificationLogs by vendor:');
+console.log(await db.collection('notificationLogs').aggregate([{$group:{_id:'$vendorId',n:{$sum:1}}}]).toArray());
+console.log('\ntablecraftstates:');
+console.log((await db.collection('tablecraftstates').findOne({})) ? Object.keys(await db.collection('tablecraftstates').findOne({})) : 'empty');
+console.log('\nfeatureUsageDaily vendors:');
+console.log(await db.collection('featureUsageDaily').aggregate([{$group:{_id:'$vendorId',n:{$sum:1}}}]).toArray());
+console.log('\nsaasScheduledJobs:');
+console.log(await db.collection('saasScheduledJobs').find({}).toArray());
+await mongoose.disconnect();

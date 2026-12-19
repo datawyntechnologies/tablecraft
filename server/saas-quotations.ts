@@ -457,6 +457,21 @@ export async function duplicateQuotation(id: string, actorId?: string): Promise<
   return { quotation: toQuotation(docData as AnyDoc) };
 }
 
+/**
+ * Hard-delete a quotation. Only draft quotations may be deleted — sent,
+ * accepted, rejected, expired or converted quotations are business records
+ * (accepted ones may have produced a subscription) and must be preserved.
+ */
+export async function deleteQuotation(id: string): Promise<{ deleted?: boolean; error?: string }> {
+  const doc = (await QuotationModel.findById(id).lean()) as AnyDoc;
+  if (!doc) return { error: 'Quotation not found.' };
+  if (doc.status !== 'draft') {
+    return { error: 'Only draft quotations can be deleted. Duplicate or reject it instead to preserve the record.' };
+  }
+  await QuotationModel.deleteOne({ _id: id, status: 'draft' }, { session: ambientSession() });
+  return { deleted: true };
+}
+
 export async function transitionQuotation(
   id: string,
   action: 'send' | 'accept' | 'reject' | 'expire' | 'reopen',

@@ -4,3 +4,6 @@
 4. Add smooth trasition animation for both admin and vendor dashboard
 5. In the login page don't show the button switch to vendor and switch to admin. 
 6. Change the login page ui ux much better and for the admin dashboard add the admin logo which was added in the admin setting
+
+
+i have changed the https://tablecart.datawyntechnologies.com/ to https://tablecraft.datawyntechnologies.com/ so make this changes in my code

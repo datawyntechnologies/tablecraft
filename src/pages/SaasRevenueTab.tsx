@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import { Plus, RefreshCw, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/Toast';
 import type { BillingInterval } from '../shared/types';
 
 const inputCls =
@@ -102,6 +105,11 @@ export default function SaasRevenueTab({ apiFetch }: { apiFetch: ReturnType<type
   const [payPage, setPayPage] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
   const [detail, setDetail] = useState<Payment | null>(null);
+  const [pending, setPending] = useState<{ id: string; action: string; payment?: Payment } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionNote, setActionNote] = useState('');
+  const [actionError, setActionError] = useState('');
+  const toast = useToast();
 
   const loadOverview = useCallback(async () => {
     try {
@@ -129,14 +137,32 @@ export default function SaasRevenueTab({ apiFetch }: { apiFetch: ReturnType<type
 
   useEffect(() => { setLoading(true); void Promise.all([loadOverview(), loadPayments()]).finally(() => setLoading(false)); }, [loadOverview, loadPayments]);
 
-  const act = async (id: string, action: string) => {
-    const note = action === 'refund' ? window.prompt('Refund reason (audit note):') ?? undefined : undefined;
-    if (action === 'refund' && note === null) return;
+  const requestAction = (id: string, action: string, payment?: Payment) => {
+    setActionNote('');
+    setActionError('');
+    setPending({ id, action, payment });
+  };
+
+  const act = async () => {
+    if (!pending) return;
+    const note = actionNote.trim() || undefined;
+    if (pending.action === 'refund' && !note) {
+      setActionError('A refund reason is required for the audit trail.');
+      return;
+    }
+    setActionBusy(true);
+    setActionError('');
     try {
-      await apiFetch(`/api/admin/saas/payments/${id}`, { method: 'PATCH', body: JSON.stringify({ action, note }) });
-      await Promise.all([loadPayments(), loadOverview()]);
+      await apiFetch(`/api/admin/saas/payments/${pending.id}`, { method: 'PATCH', body: JSON.stringify({ action: pending.action, note }) });
+      toast.success(`Payment ${pending.action} recorded.`);
+      setPending(null);
       setDetail(null);
-    } catch (e) { alert((e as Error).message); }
+      await Promise.all([loadPayments(), loadOverview()]);
+    } catch (e) {
+      setActionError((e as Error).message || 'Action failed.');
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const c = overview?.collected;
@@ -296,12 +322,12 @@ export default function SaasRevenueTab({ apiFetch }: { apiFetch: ReturnType<type
                   <td className="px-3 py-2 text-right whitespace-nowrap">
                     <button className="text-xs text-sky-600 hover:underline mr-2" onClick={() => setDetail(p)}>Details</button>
                     {p.status === 'pending' && <>
-                      <button className="text-xs text-emerald-600 hover:underline mr-2" onClick={() => void act(p.id, 'confirm')}>Confirm</button>
-                      <button className="text-xs text-red-500 hover:underline mr-2" onClick={() => void act(p.id, 'fail')}>Fail</button>
-                      <button className="text-xs text-slate-400 hover:underline" onClick={() => void act(p.id, 'void')}>Void</button>
+                      <button className="text-xs text-emerald-600 hover:underline mr-2" onClick={() => requestAction(p.id, 'confirm', p)}>Confirm</button>
+                      <button className="text-xs text-red-500 hover:underline mr-2" onClick={() => requestAction(p.id, 'fail', p)}>Fail</button>
+                      <button className="text-xs text-slate-400 hover:underline" onClick={() => requestAction(p.id, 'void', p)}>Void</button>
                     </>}
-                    {p.status === 'paid' && <button className="text-xs text-violet-600 hover:underline" onClick={() => void act(p.id, 'refund')}>Refund</button>}
-                    {p.status === 'failed' && <button className="text-xs text-slate-400 hover:underline" onClick={() => void act(p.id, 'void')}>Void</button>}
+                    {p.status === 'paid' && <button className="text-xs text-violet-600 hover:underline" onClick={() => requestAction(p.id, 'refund', p)}>Refund</button>}
+                    {p.status === 'failed' && <button className="text-xs text-slate-400 hover:underline" onClick={() => requestAction(p.id, 'void', p)}>Void</button>}
                   </td>
                 </tr>
               ))}
@@ -355,9 +381,81 @@ export default function SaasRevenueTab({ apiFetch }: { apiFetch: ReturnType<type
         </div>
       </div>
 
-      {showAdd && <AddPaymentModal apiFetch={apiFetch} onClose={() => setShowAdd(false)} onSaved={async () => { setShowAdd(false); await Promise.all([loadPayments(), loadOverview()]); }} />}
-      {detail && <PaymentDetailModal payment={detail} onClose={() => setDetail(null)} onAction={(a) => void act(detail.id, a)} />}
+      <AnimatePresence>
+        {showAdd && <AddPaymentModal key="add-payment" apiFetch={apiFetch} onClose={() => setShowAdd(false)} onSaved={async () => { setShowAdd(false); await Promise.all([loadPayments(), loadOverview()]); }} />}
+        {detail && <PaymentDetailModal key={detail.id} payment={detail} onClose={() => setDetail(null)} onAction={(a) => requestAction(detail.id, a, detail)} />}
+        {pending && (
+          <PaymentActionModal
+            key={`${pending.id}-${pending.action}`}
+            pending={pending}
+            busy={actionBusy}
+            note={actionNote}
+            error={actionError}
+            onNoteChange={setActionNote}
+            onCancel={() => { if (!actionBusy) setPending(null); }}
+            onConfirm={() => void act()}
+          />
+        )}
+      </AnimatePresence>
     </div>
+  );
+}
+
+// =========================================================================
+// Payment action confirmation modal (replaces window.prompt / alert)
+// =========================================================================
+const ACTION_META: Record<string, { title: string; description: string; confirmLabel: string; destructive?: boolean; needsNote?: boolean }> = {
+  confirm: { title: 'Confirm Payment', description: 'Mark this payment as verified/collected. It will count toward collected revenue and MRR reporting.', confirmLabel: 'Confirm Payment' },
+  fail: { title: 'Mark Payment Failed', description: 'Mark this pending payment as failed. It will not count as collected revenue.', confirmLabel: 'Mark Failed', destructive: true },
+  void: { title: 'Void Payment', description: 'Void this payment record. Voided payments are excluded from revenue reporting. This is recorded in the audit trail.', confirmLabel: 'Void Payment', destructive: true },
+  refund: { title: 'Record Refund', description: 'Record a refund against this paid payment. The refunded amount is subtracted from net collected revenue.', confirmLabel: 'Record Refund', destructive: true, needsNote: true },
+};
+
+function PaymentActionModal({ pending, busy, note, error, onNoteChange, onCancel, onConfirm }: {
+  pending: { id: string; action: string; payment?: Payment };
+  busy: boolean;
+  note: string;
+  error: string;
+  onNoteChange: (v: string) => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const meta = ACTION_META[pending.action] || { title: 'Update Payment', description: '', confirmLabel: 'Confirm' };
+  const p = pending.payment;
+  return (
+    <Modal onClose={onCancel} panelClassName="max-w-md p-6" ariaLabel={meta.title}>
+        <h2 className="font-display text-lg font-bold text-slate-950">{meta.title}</h2>
+        {p && (
+          <p className="text-xs text-slate-500 mt-1">
+            {p.vendorName} · {p.planName} · {inr(p.amountPaise)}
+          </p>
+        )}
+        <p className="text-sm text-slate-600 mt-3 leading-relaxed">{meta.description}</p>
+        {meta.needsNote !== false && (
+          <div className="mt-4">
+            <label className={labelCls}>{meta.needsNote ? 'Refund reason (required)' : 'Note (optional)'}</label>
+            <textarea
+              className={inputCls + ' min-h-20 resize-y'}
+              value={note}
+              onChange={(e) => onNoteChange(e.target.value)}
+              placeholder={meta.needsNote ? 'e.g. Duplicate collection, customer requested refund…' : 'Audit note…'}
+            />
+          </div>
+        )}
+        {error && <p className="text-xs text-red-600 mt-2">{error}</p>}
+        <div className="flex justify-end gap-2 mt-5">
+          <button className={btnGhost} disabled={busy} onClick={onCancel}>Cancel</button>
+          <button
+            className={meta.destructive
+              ? 'inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-medium cursor-pointer disabled:opacity-50'
+              : btnPrimary}
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {busy ? 'Processing…' : meta.confirmLabel}
+          </button>
+        </div>
+    </Modal>
   );
 }
 
@@ -420,8 +518,7 @@ function AddPaymentModal({ apiFetch, onClose, onSaved }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-lg p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-lg p-6" ariaLabel="Record SaaS payment">
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">Record SaaS payment</h2>
@@ -467,8 +564,7 @@ function AddPaymentModal({ apiFetch, onClose, onSaved }: {
             {saving ? 'Saving…' : form.confirm ? 'Record paid payment' : 'Record pending payment'}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -481,8 +577,7 @@ function PaymentDetailModal({ payment, onClose, onAction }: {
   onAction: (action: string) => void;
 }) {
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-lg p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-lg p-6" ariaLabel={`Payment ${payment.id}`}>
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">Payment {payment.id}</h2>
@@ -520,7 +615,6 @@ function PaymentDetailModal({ payment, onClose, onAction }: {
           {payment.status === 'paid' && <button className={btnGhost} onClick={() => onAction('refund')}>Record refund</button>}
           {payment.status === 'failed' && <button className={btnGhost} onClick={() => onAction('void')}>Void</button>}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

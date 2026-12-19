@@ -13,6 +13,8 @@ interface AuthContextValue {
   can: (perm: PermissionModuleKey, action: string) => boolean;
   loginSuperAdmin: (identifier: string, password: string) => Promise<AuthSessionUser>;
   loginVendor: (identifier: string, password: string) => Promise<{ user: AuthSessionUser; vendor: Vendor }>;
+  /** Unified login — the server determines the role; no client-side role selection. */
+  login: (identifier: string, password: string) => Promise<{ user: AuthSessionUser; vendor: Vendor | null }>;
   logout: () => void;
   setVendorState: (vendor: Vendor) => void;
   apiFetch: <T = unknown>(url: string, init?: RequestInit) => Promise<T>;
@@ -161,6 +163,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { user: data.user as AuthSessionUser, vendor: data.vendor as Vendor };
   }, []);
 
+  const login = useCallback(async (identifier: string, password: string) => {
+    const res = await fetch(apiUrl('/api/auth/login'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Authentication failed');
+    }
+    const nextUser = data.user as AuthSessionUser;
+    const nextVendor = (data.vendor as Vendor | undefined) ?? null;
+    setToken(data.token);
+    setUser(nextUser);
+    setVendor(nextVendor);
+    setPermissions(data.permissions || null);
+    setRoleName(data.roleName || null);
+    setVendorUser(data.vendorUser || null);
+    writeStoredSession({ token: data.token, user: nextUser, vendor: nextVendor });
+    return { user: nextUser, vendor: nextVendor };
+  }, []);
+
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
@@ -199,6 +223,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         can,
         loginSuperAdmin,
         loginVendor,
+        login,
         logout,
         setVendorState,
         apiFetch,

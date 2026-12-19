@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, ChefHat, CreditCard, Store, Tag, Users, UtensilsCrossed } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
@@ -8,6 +9,22 @@ import {
   RevenueOrdersChart,
   type ChartPoint,
 } from '../../components/AnalyticsCharts';
+
+const EASE = [0.16, 1, 0.3, 1] as const;
+
+function KpiCard({ index, children }: { index: number; children: ReactNode }) {
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.div
+      initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.24, ease: EASE, delay: reduceMotion ? 0 : index * 0.05 }}
+      className="p-5 rounded-2xl border border-slate-200/90 bg-white"
+    >
+      {children}
+    </motion.div>
+  );
+}
 
 export default function VendorOverviewPage() {
   const { vendor, orders, tables, customers, bills, menuItems } = useVendorWorkspace();
@@ -73,15 +90,15 @@ export default function VendorOverviewPage() {
       <div className="space-y-6">
         {/* KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          <KpiCard index={0}>
             <p className="text-xs font-medium text-slate-500">Total Revenue</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {cur}
               {totalRevenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
             </p>
             <p className="text-xs text-slate-500 mt-1">{bills.length} settled bills</p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={1}>
             <p className="text-xs font-medium text-slate-500">Active KOT Queue</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {activeOrders.length}
@@ -89,15 +106,15 @@ export default function VendorOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {orders.filter((o) => o.status === 'placed').length} awaiting kitchen accept
             </p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={2}>
             <p className="text-xs font-medium text-slate-500">Table Occupancy</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {occupiedTables} / {tables.length}
             </p>
             <p className="text-xs text-slate-500 mt-1">Dining tables active</p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={3}>
             <p className="text-xs font-medium text-slate-500">CRM Guests</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {customers.length}
@@ -105,12 +122,12 @@ export default function VendorOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {customers.filter((c) => c.tags.includes('VIP')).length} VIP regulars
             </p>
-          </div>
+          </KpiCard>
         </div>
 
         {/* Catalog & Operations KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          <KpiCard index={4}>
             <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
               <UtensilsCrossed className="w-3.5 h-3.5" /> Menu Items
             </p>
@@ -120,8 +137,8 @@ export default function VendorOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {availableDishCount} available · {menuItems.length - availableDishCount} sold out
             </p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={5}>
             <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
               <Tag className="w-3.5 h-3.5" /> Categories
             </p>
@@ -131,8 +148,8 @@ export default function VendorOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {(vendor.settings.menuCategories || []).length} saved in settings
             </p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={6}>
             <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
               <Store className="w-3.5 h-3.5" /> Dining Tables
             </p>
@@ -142,8 +159,8 @@ export default function VendorOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {occupiedTables} occupied · {tables.length - occupiedTables} vacant
             </p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={7}>
             <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
               <CreditCard className="w-3.5 h-3.5" /> Pending Payments
             </p>
@@ -151,7 +168,7 @@ export default function VendorOverviewPage() {
               {pendingPayments}
             </p>
             <p className="text-xs text-slate-500 mt-1">Unpaid orders awaiting settlement</p>
-          </div>
+          </KpiCard>
         </div>
 
         {/* Interactive Graph Charts Row */}

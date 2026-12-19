@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pencil, Plus, TicketPercent, X } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
+import { Pencil, Plus, TicketPercent, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/Toast';
 import type { BillingInterval, SubscriptionPlan } from '../shared/types';
 
 const inputCls =
@@ -91,8 +95,11 @@ export default function SaasCouponsTab({ apiFetch }: { apiFetch: ReturnType<type
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({ status: '', q: '' });
   const [editing, setEditing] = useState<Coupon | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<Coupon | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [error, setError] = useState('');
+  const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -121,6 +128,21 @@ export default function SaasCouponsTab({ apiFetch }: { apiFetch: ReturnType<type
       await apiFetch(`/api/admin/saas/coupons/${c.id}/toggle`, { method: 'POST', body: JSON.stringify({ isActive: !c.isActive }) });
       await load();
     } catch (e) { setError((e as Error).message); }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/coupons/${deleting.id}`, { method: 'DELETE' });
+      toast.success(`Coupon ${deleting.code} deleted.`);
+      setDeleting(null);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to delete coupon.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const loadRedemptions = async (couponId: string) => {
@@ -225,7 +247,14 @@ export default function SaasCouponsTab({ apiFetch }: { apiFetch: ReturnType<type
                       </td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
                         <button className={btnGhost + ' mr-1'} onClick={() => setEditing(c)}><Pencil className="w-3.5 h-3.5" /> Edit</button>
-                        <button className={btnGhost} onClick={() => void toggle(c)}>{c.isActive ? 'Deactivate' : 'Activate'}</button>
+                        <button className={btnGhost + ' mr-1'} onClick={() => void toggle(c)}>{c.isActive ? 'Deactivate' : 'Activate'}</button>
+                        <button
+                          className="inline-flex items-center justify-center p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                          onClick={() => setDeleting(c)}
+                          title={c.usageCount > 0 ? 'Coupons with redemptions cannot be deleted — deactivate instead' : 'Delete coupon'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </td>
                     </tr>
                     {showRedemptions === c.id && (
@@ -270,15 +299,31 @@ export default function SaasCouponsTab({ apiFetch }: { apiFetch: ReturnType<type
         </div>
       </div>
 
-      {editing && (
-        <CouponFormModal
-          apiFetch={apiFetch}
-          plans={plans}
-          coupon={editing === 'new' ? null : editing}
-          onClose={() => setEditing(null)}
-          onSaved={async () => { setEditing(null); await load(); }}
-        />
-      )}
+      <ConfirmDeleteModal
+        open={Boolean(deleting)}
+        title="Delete Coupon"
+        itemName={deleting ? `${deleting.code} — ${deleting.name}` : undefined}
+        description={deleting?.usageCount
+          ? 'This coupon has redemption history. Redemption records are financial audit data and cannot be removed — deactivate the coupon instead.'
+          : 'This permanently deletes the coupon. This cannot be undone.'}
+        confirmLabel="Delete Coupon"
+        deleting={deleteBusy}
+        onCancel={() => setDeleting(null)}
+        onConfirm={confirmDelete}
+      />
+
+      <AnimatePresence>
+        {editing && (
+          <CouponFormModal
+            key={editing === 'new' ? 'new' : editing.id}
+            apiFetch={apiFetch}
+            plans={plans}
+            coupon={editing === 'new' ? null : editing}
+            onClose={() => setEditing(null)}
+            onSaved={async () => { setEditing(null); await load(); }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -355,8 +400,7 @@ function CouponFormModal({ apiFetch, plans, coupon, onClose, onSaved }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-2xl max-h-[92vh] overflow-y-auto p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-2xl max-h-[92vh] overflow-y-auto p-6" ariaLabel={isEdit ? `Edit coupon ${coupon?.code}` : 'New SaaS coupon'}>
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">{isEdit ? `Edit ${coupon?.code}` : 'New SaaS Coupon'}</h2>
@@ -432,7 +476,6 @@ function CouponFormModal({ apiFetch, plans, coupon, onClose, onSaved }: {
             {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create coupon'}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

@@ -41,7 +41,7 @@ export function BrandMark({
         alt={`${name} logo`}
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
-        className={`${dims} object-cover shrink-0 border border-black/10 bg-white`}
+        className={`${dims} object-contain shrink-0 border border-black/10 bg-white`}
       />
     );
   }

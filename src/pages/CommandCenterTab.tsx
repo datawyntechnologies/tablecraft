@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle, ArrowRight, BarChart3, Bell, Clock, FileText, Inbox, Layers,
   Package, RefreshCw, TicketPercent, TrendingUp, UserCheck, Users, X,
@@ -332,9 +333,19 @@ export function Vendor360Drawer({ vendorId, apiFetch, onClose, onNavigate, onOpe
   const effStatus = sub?.effectiveStatus || sub?.status;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" onClick={onClose}>
+    <motion.div
+      className="fixed inset-0 z-50 flex justify-end"
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      transition={{ duration: 0.2 }}
+      onClick={onClose}
+    >
       <div className="absolute inset-0 bg-black/30" />
-      <div className="relative w-full max-w-xl h-full bg-white shadow-2xl overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+      <motion.div
+        className="relative w-full max-w-xl h-full bg-white shadow-2xl overflow-y-auto"
+        initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }}
+        transition={{ type: 'tween', duration: 0.28, ease: [0.32, 0.72, 0, 1] }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sticky top-0 bg-white border-b border-slate-100 px-5 py-4 flex items-center justify-between z-10">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">{data?.vendor?.restaurantName || vendorId}</h2>
@@ -472,7 +483,7 @@ export function Vendor360Drawer({ vendorId, apiFetch, onClose, onNavigate, onOpe
             </section>
           </div>
         )}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

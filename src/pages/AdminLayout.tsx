@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Building2,
   CreditCard,
@@ -30,6 +30,7 @@ export default function AdminLayout({
 }) {
   const { user, logout } = useAuth();
   const { platform } = usePlatform();
+  const reduceMotion = useReducedMotion();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -270,7 +271,15 @@ export default function AdminLayout({
         </header>
 
         <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-7xl w-full mx-auto">
-          <div className="min-w-0">{children}</div>
+          <motion.div
+            key={location.pathname}
+            initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="min-w-0"
+          >
+            {children}
+          </motion.div>
         </main>
       </div>
     </div>

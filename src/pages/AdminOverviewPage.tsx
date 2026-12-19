@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, Building2, Settings, ShieldCheck } from 'lucide-react';
 import AdminLayout from './AdminLayout';
 import { useAuth } from '../context/AuthContext';
@@ -11,6 +12,22 @@ import {
   type ChartPoint,
 } from '../components/AnalyticsCharts';
 import type { Vendor } from '../shared/types';
+
+const EASE = [0.16, 1, 0.3, 1] as const;
+
+function KpiCard({ index, children }: { index: number; children: ReactNode }) {
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.div
+      initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.24, ease: EASE, delay: reduceMotion ? 0 : index * 0.05 }}
+      className="p-5 rounded-2xl border border-slate-200/90 bg-white"
+    >
+      {children}
+    </motion.div>
+  );
+}
 
 interface OverviewAnalytics {
   totalVendors: number;
@@ -63,7 +80,7 @@ export default function AdminOverviewPage() {
       <div className="space-y-6">
         {/* Top KPI Grid */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          <KpiCard index={0}>
             <p className="text-xs font-medium text-slate-500">Total Restaurants</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {analytics?.totalVendors ?? '—'}
@@ -71,28 +88,28 @@ export default function AdminOverviewPage() {
             <p className="text-xs text-slate-500 mt-1">
               {analytics?.activeVendors ?? 0} Active · {analytics?.suspendedVendors ?? 0} Suspended
             </p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={1}>
             <p className="text-xs font-medium text-slate-500">Platform Orders</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {analytics?.totalOrders ?? '—'}
             </p>
             <p className="text-xs text-slate-500 mt-1">QR &amp; POS combined</p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={2}>
             <p className="text-xs font-medium text-slate-500">Gross Platform GMV</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               ₹{(analytics?.totalGmv ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
             </p>
             <p className="text-xs text-slate-500 mt-1">Across all active tenants</p>
-          </div>
-          <div className="p-5 rounded-2xl border border-slate-200/90 bg-white">
+          </KpiCard>
+          <KpiCard index={3}>
             <p className="text-xs font-medium text-slate-500">Total CRM Guests</p>
             <p className="font-mono text-2xl sm:text-3xl font-bold text-slate-950 mt-1 tabular-nums">
               {analytics?.totalCustomers ?? '—'}
             </p>
             <p className="text-xs text-slate-500 mt-1">Isolated per restaurant</p>
-          </div>
+          </KpiCard>
         </div>
 
         {/* Graph Charts Row */}

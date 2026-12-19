@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   ArrowDownWideNarrow,
   Check,
@@ -14,6 +15,7 @@ import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { Pagination } from '../../components/Pagination';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { Modal } from '../../components/Modal';
 import type { Review, ReviewStatus } from '../../shared/types';
 
 const PAGE_SIZE = 10;
@@ -462,9 +464,14 @@ export default function VendorReviewsPage() {
       </div>
 
       {/* Confirmation for publish / hide */}
+      <AnimatePresence>
       {confirmAction && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl p-6 space-y-4">
+        <Modal
+          onClose={() => setConfirmAction(null)}
+          panelClassName="max-w-md p-6 space-y-4"
+          ariaLabel="Confirm review status change"
+          disableBackdropClose={busyId === confirmAction.review.id}
+        >
             <h3 className="font-display text-lg font-bold text-slate-950">
               {confirmAction.status === 'published'
                 ? 'Show review on website?'
@@ -499,9 +506,9 @@ export default function VendorReviewsPage() {
                 {confirmAction.status === 'published' ? 'Publish Review' : confirmAction.status === 'hidden' ? 'Hide Review' : 'Move to Pending'}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
+      </AnimatePresence>
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}

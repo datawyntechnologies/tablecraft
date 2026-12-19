@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Clock,
   Edit3,
@@ -17,6 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { DishVisual } from '../../components/BrandMark';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { Modal } from '../../components/Modal';
 import { Pagination } from '../../components/Pagination';
 import { ViewToggle } from '../../components/ViewToggle';
 import { useViewModePreference } from '../../hooks/useViewModePreference';
@@ -803,17 +805,13 @@ export default function VendorMenuPage() {
       </div>
 
       {/* View Dish Details Modal Popup */}
+      <AnimatePresence>
       {viewDish && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setViewDish(null)}
+        <Modal
+          onClose={() => setViewDish(null)}
+          panelClassName="max-w-lg max-h-[90vh] flex flex-col"
+          ariaLabel={`Dish details: ${viewDish.name}`}
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
-          >
             <div className="relative h-52 bg-slate-100 shrink-0">
               <DishVisual
                 name={viewDish.name}
@@ -959,14 +957,25 @@ export default function VendorMenuPage() {
                 )}
               </div>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
+      </AnimatePresence>
 
       {/* Add / Edit Dish Slide-Over Drawer */}
+      <AnimatePresence>
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex justify-end">
-          <div className="w-full max-w-lg bg-white h-full border-l border-slate-200 flex flex-col">
+        <motion.div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex justify-end"
+          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
+          onClick={() => setDrawerOpen(false)}
+        >
+          <motion.div
+            className="w-full max-w-lg bg-white h-full border-l border-slate-200 flex flex-col"
+            initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }}
+            transition={{ type: 'tween', duration: 0.28, ease: [0.32, 0.72, 0, 1] }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="font-display text-lg font-bold">
                 {editing ? `Edit ${editing.name}` : 'Add Menu Dish'}
@@ -1293,9 +1302,10 @@ export default function VendorMenuPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Delete Dish Confirmation Modal */}
       <ConfirmDeleteModal

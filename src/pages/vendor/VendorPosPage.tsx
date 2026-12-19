@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   CreditCard,
   Minus,
@@ -14,6 +15,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { DishVisual } from '../../components/BrandMark';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { Modal } from '../../components/Modal';
 import type { Bill, DiningTable, MenuItem, Order, OrderType, PaymentMode } from '../../shared/types';
 
 interface PosCartLine {
@@ -1010,9 +1012,9 @@ export default function VendorPosPage() {
       </div>
 
       {/* Printable GST Receipt Modal (Always reflects live Vendor Settings) */}
+      <AnimatePresence>
       {activeReceipt && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full overflow-hidden">
+        <Modal onClose={() => setActiveReceipt(null)} panelClassName="max-w-md overflow-hidden" ariaLabel="GST receipt">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between no-print">
               <span className="font-display font-bold text-sm">Digital GST Receipt</span>
               <div className="flex items-center gap-2">
@@ -1127,9 +1129,9 @@ export default function VendorPosPage() {
                 )}
               </div>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
+      </AnimatePresence>
 
       {/* Delete Bill(s) Confirmation Modal */}
       <ConfirmDeleteModal

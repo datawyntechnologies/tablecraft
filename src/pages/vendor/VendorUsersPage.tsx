@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   KeyRound,
   Pencil,
@@ -12,6 +13,7 @@ import {
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { Modal } from '../../components/Modal';
 import {
   PERMISSION_CATALOG,
   type PermissionModuleKey,
@@ -409,8 +411,10 @@ export default function VendorUsersPage() {
       </div>
 
       {/* Create / Edit User Modal */}
+      <AnimatePresence>
       {userModal && (
         <UserFormModal
+          key={userModal.mode === 'create' ? 'user-create' : `user-edit-${userModal.user?.id}`}
           mode={userModal.mode}
           user={userModal.user}
           roles={roles}
@@ -424,10 +428,13 @@ export default function VendorUsersPage() {
           apiFetch={apiFetch}
         />
       )}
+      </AnimatePresence>
 
       {/* Role Permission Editor Modal */}
+      <AnimatePresence>
       {roleModal && (
         <RoleFormModal
+          key={roleModal.id ? `role-edit-${roleModal.id}` : 'role-create'}
           draft={roleModal}
           onChange={setRoleModal}
           onClose={() => setRoleModal(null)}
@@ -440,6 +447,7 @@ export default function VendorUsersPage() {
           apiFetch={apiFetch}
         />
       )}
+      </AnimatePresence>
 
       <ConfirmDeleteModal
         open={Boolean(deleteUserTarget)}
@@ -565,12 +573,13 @@ function UserFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
-      <form
-        onSubmit={submit}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden"
-      >
+    <Modal
+      onClose={onClose}
+      panelClassName="max-w-lg"
+      ariaLabel={mode === 'create' ? 'Create dashboard user' : `Edit ${user?.name ?? 'user'}`}
+      disableBackdropClose={saving}
+    >
+      <form onSubmit={submit} className="flex flex-col">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <h3 className="font-display text-base font-bold text-slate-950">
             {mode === 'create' ? 'Create Dashboard User' : `Edit ${user?.name}`}
@@ -633,7 +642,7 @@ function UserFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -685,12 +694,13 @@ function RoleFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
-      <form
-        onSubmit={submit}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
-      >
+    <Modal
+      onClose={onClose}
+      panelClassName="max-w-2xl max-h-[90vh]"
+      ariaLabel={draft.id ? `Edit role: ${draft.name}` : 'Create custom role'}
+      disableBackdropClose={saving}
+    >
+      <form onSubmit={submit} className="flex flex-col max-h-[90vh]">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
           <h3 className="font-display text-base font-bold text-slate-950">
             {draft.id ? `Edit Role: ${draft.name}` : 'Create Custom Role'}
@@ -747,6 +757,6 @@ function RoleFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }

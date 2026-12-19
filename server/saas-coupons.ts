@@ -490,6 +490,22 @@ export async function setCouponActive(id: string, isActive: boolean): Promise<Sa
   return getCoupon(id);
 }
 
+/**
+ * Hard-delete a coupon. Only allowed when it has never been redeemed —
+ * redemption rows are financial audit records and must be preserved, so
+ * coupons with usage are deactivated instead of deleted.
+ */
+export async function deleteCoupon(id: string): Promise<{ deleted?: boolean; error?: string }> {
+  const existing = await getCoupon(id);
+  if (!existing) return { error: 'Coupon not found.' };
+  const redemptions = await SaasCouponRedemptionModel.countDocuments({ couponId: id });
+  if (redemptions > 0 || (existing.usageCount || 0) > 0) {
+    return { error: 'This coupon has redemption history and cannot be deleted. Deactivate it instead to preserve the audit trail.' };
+  }
+  await SaasCouponModel.deleteOne({ _id: id }, { session: ambientSession() });
+  return { deleted: true };
+}
+
 export async function listRedemptions(query: { couponId?: string; vendorId?: string; limit?: number }) {
   const filter: AnyDoc = {};
   if (query.couponId) filter.couponId = query.couponId;

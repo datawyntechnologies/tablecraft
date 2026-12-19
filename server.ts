@@ -178,6 +178,7 @@ import {
 import {
   convertQuotation,
   createQuotation,
+  deleteQuotation,
   duplicateQuotation,
   getQuotation,
   listQuotations,
@@ -190,6 +191,7 @@ import {
   computeCouponDiscount,
   couponStats,
   createCoupon,
+  deleteCoupon,
   getCoupon,
   listCoupons,
   listRedemptions,
@@ -602,7 +604,7 @@ function configureApp(app: express.Express): void {
     res.json({ token, user });
   });
 
-  app.post('/api/auth/vendor/login', async (req, res) => {
+  const vendorLoginHandler = async (req: express.Request, res: express.Response) => {
     const { identifier, password } = req.body as { identifier?: string; password?: string };
     if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
       res.status(400).json({ error: 'Email/username and password are required.' });
@@ -677,6 +679,33 @@ function configureApp(app: express.Express): void {
     }
 
     res.status(401).json({ error: 'Invalid restaurant vendor credentials.' });
+  };
+
+  app.post('/api/auth/vendor/login', vendorLoginHandler);
+
+  // Unified login: the server determines the role — the client never sends one.
+  // Super Admin credentials are checked first; anything else falls through to
+  // the vendor owner/staff credential flow.
+  app.post('/api/auth/login', async (req, res) => {
+    const { identifier, password } = req.body as { identifier?: string; password?: string };
+    if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
+      res.status(400).json({ error: 'Email/username and password are required.' });
+      return;
+    }
+    const admin = await findSuperAdminByCredential(identifier);
+    if (admin && verifyPassword(password, admin.passwordHash)) {
+      const user: AuthSessionUser = {
+        role: 'super_admin',
+        userId: admin.id,
+        email: admin.email,
+        username: admin.username,
+        name: admin.name,
+      };
+      const token = signSessionToken(user);
+      res.json({ token, user });
+      return;
+    }
+    await vendorLoginHandler(req, res);
   });
 
   app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
@@ -3476,6 +3505,15 @@ function configureApp(app: express.Express): void {
     res.json({ quotation: result.quotation });
   });
 
+  app.delete('/api/admin/saas/quotations/:id', requireSuperAdmin, async (req, res) => {
+    const result = await deleteQuotation(req.params.id);
+    if (result.error) {
+      res.status(result.deleted ? 200 : 409).json({ error: result.error });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
   app.post('/api/admin/saas/quotations/:id/duplicate', requireSuperAdmin, async (req: AuthedRequest, res) => {
     const result = await duplicateQuotation(req.params.id, req.authUser?.userId);
     if (result.error) {
@@ -3532,6 +3570,15 @@ function configureApp(app: express.Express): void {
       return;
     }
     res.json({ coupon: result.coupon });
+  });
+
+  app.delete('/api/admin/saas/coupons/:id', requireSuperAdmin, async (req, res) => {
+    const result = await deleteCoupon(req.params.id);
+    if (result.error) {
+      res.status(409).json({ error: result.error });
+      return;
+    }
+    res.json({ deleted: true });
   });
 
   app.post('/api/admin/saas/coupons/:id/toggle', requireSuperAdmin, async (req, res) => {

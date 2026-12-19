@@ -27,6 +27,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
 import { useSearchParams } from 'react-router-dom';
 import AdminLayout from './AdminLayout';
 import QuotationsTab from './QuotationsTab';
@@ -34,6 +35,9 @@ import SaasCouponsTab from './SaasCouponsTab';
 import SaasRevenueTab from './SaasRevenueTab';
 import CommandCenterTab, { Vendor360Drawer } from './CommandCenterTab';
 import SaasOperationsTab from './SaasOperationsTab';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { apiUrl } from '../api';
 import { FEATURE_CATEGORIES, LEAD_SOURCES, SIDEBAR_MODULES } from '../shared/types';
@@ -289,7 +293,9 @@ export default function AdminSaasPage() {
         {tab === 'revenue' && <SaasRevenueTab apiFetch={apiFetch} />}
         {tab === 'history' && <HistoryTab apiFetch={apiFetch} />}
         {tab === 'operations' && <SaasOperationsTab apiFetch={apiFetch} onOpenVendor={openVendor360} onNavigate={go} />}
-        {vendor360 && <Vendor360Drawer vendorId={vendor360} apiFetch={apiFetch} onClose={closeVendor360} onNavigate={go} onOpenQuotation={(id) => go('quotations', { quotation: id })} />}
+        <AnimatePresence>
+          {vendor360 && <Vendor360Drawer key={vendor360} vendorId={vendor360} apiFetch={apiFetch} onClose={closeVendor360} onNavigate={go} onOpenQuotation={(id) => go('quotations', { quotation: id })} />}
+        </AnimatePresence>
       </div>
     </AdminLayout>
   );
@@ -303,7 +309,10 @@ function PlansTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFetch
   const [features, setFeatures] = useState<FeatureDefinition[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<SubscriptionPlan | 'new' | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<SubscriptionPlan | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
   const [error, setError] = useState('');
+  const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -330,10 +339,19 @@ function PlansTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFetch
     await apiFetch('/api/admin/saas/plans/order', { method: 'PUT', body: JSON.stringify({ ids: sorted.map((p) => p.id) }) });
   };
 
-  const archive = async (p: SubscriptionPlan) => {
-    if (!window.confirm(`Archive "${p.name}"? It will be hidden everywhere. Vendors already subscribed keep their plan.`)) return;
-    await apiFetch(`/api/admin/saas/plans/${p.id}`, { method: 'DELETE' });
-    void load();
+  const confirmArchive = async () => {
+    if (!archiveTarget) return;
+    setArchiveBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/plans/${archiveTarget.id}`, { method: 'DELETE' });
+      toast.success(`Plan "${archiveTarget.name}" archived.`);
+      setArchiveTarget(null);
+      void load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to archive plan.');
+    } finally {
+      setArchiveBusy(false);
+    }
   };
 
   const duplicate = async (p: SubscriptionPlan) => {
@@ -411,7 +429,7 @@ function PlansTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFetch
                     <div className="inline-flex gap-1">
                       <button className={btnGhost} onClick={() => setEditing(p)}><Pencil className="w-3.5 h-3.5" /> Edit</button>
                       <button className={btnGhost} onClick={() => void duplicate(p)}><Copy className="w-3.5 h-3.5" /></button>
-                      <button className={btnGhost} onClick={() => void archive(p)}><Archive className="w-3.5 h-3.5" /></button>
+                      <button className={btnGhost} onClick={() => setArchiveTarget(p)} title="Archive plan"><Archive className="w-3.5 h-3.5" /></button>
                     </div>
                   </td>
                 </tr>
@@ -420,6 +438,16 @@ function PlansTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFetch
           </table>
         </div>
       )}
+      <ConfirmDeleteModal
+        open={Boolean(archiveTarget)}
+        title="Archive Plan"
+        itemName={archiveTarget?.name}
+        description="Archiving hides the plan everywhere. Vendors already subscribed keep their plan and entitlements — this does not cancel or modify existing subscriptions."
+        confirmLabel="Archive Plan"
+        deleting={archiveBusy}
+        onCancel={() => setArchiveTarget(null)}
+        onConfirm={confirmArchive}
+      />
     </div>
   );
 }
@@ -656,7 +684,10 @@ function FeaturesTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFe
   const [features, setFeatures] = useState<FeatureDefinition[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<FeatureDefinition | 'new' | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FeatureDefinition | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [error, setError] = useState('');
+  const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -669,12 +700,19 @@ function FeaturesTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFe
 
   useEffect(() => { void load(); }, [load]);
 
-  const remove = async (f: FeatureDefinition) => {
-    if (!window.confirm(`Delete feature "${f.name}"?`)) return;
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
     try {
-      await apiFetch(`/api/admin/saas/features/${f.id}`, { method: 'DELETE' });
+      await apiFetch(`/api/admin/saas/features/${deleteTarget.id}`, { method: 'DELETE' });
+      toast.success(`Feature "${deleteTarget.name}" deleted.`);
+      setDeleteTarget(null);
       void load();
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to delete feature.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const toggleActive = async (f: FeatureDefinition) => {
@@ -724,7 +762,7 @@ function FeaturesTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFe
                       <div className="flex gap-1 shrink-0">
                         <button className={btnGhost} onClick={() => void toggleActive(f)}>{f.active ? 'Disable' : 'Enable'}</button>
                         <button className={btnGhost} onClick={() => setEditing(f)}><Pencil className="w-3.5 h-3.5" /></button>
-                        <button className={btnGhost} onClick={() => void remove(f)}><Trash2 className="w-3.5 h-3.5" /></button>
+                        <button className={btnGhost} onClick={() => setDeleteTarget(f)}><Trash2 className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                   ))}
@@ -734,6 +772,16 @@ function FeaturesTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFe
           })}
         </div>
       )}
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Delete Feature"
+        itemName={deleteTarget?.name}
+        description={`This permanently removes the "${deleteTarget?.key || ''}" feature definition. Plans that reference it will lose the assignment.`}
+        confirmLabel="Delete Feature"
+        deleting={deleteBusy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }
@@ -1150,6 +1198,9 @@ function EnquiriesTab({ apiFetch, onCreateQuotation, onOpenVendor, onNavigate, f
   const [admins, setAdmins] = useState<{ id: string; name: string; username?: string; email?: string }[]>([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1203,10 +1254,19 @@ function EnquiriesTab({ apiFetch, onCreateQuotation, onOpenVendor, onNavigate, f
   };
 
   const remove = async () => {
-    if (!selected || !window.confirm('Delete this enquiry permanently?')) return;
-    await apiFetch(`/api/admin/saas/enquiries/${selected.id}`, { method: 'DELETE' });
-    setSelected(null);
-    void load();
+    if (!selected) return;
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/enquiries/${selected.id}`, { method: 'DELETE' });
+      toast.success('Enquiry deleted.');
+      setSelected(null);
+      setDeleteOpen(false);
+      void load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to delete enquiry.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const exportCsv = async () => {
@@ -1317,8 +1377,10 @@ function EnquiriesTab({ apiFetch, onCreateQuotation, onOpenVendor, onNavigate, f
         )}
       </div>
 
+      <AnimatePresence>
       {selected && (
         <EnquiryDetailModal
+          key={selected.id}
           enquiry={selected}
           plans={plans}
           admins={admins}
@@ -1326,7 +1388,7 @@ function EnquiriesTab({ apiFetch, onCreateQuotation, onOpenVendor, onNavigate, f
           converting={converting}
           convertingCustomer={convertingCustomer}
           onUpdate={(p) => void update(p)}
-          onDelete={() => void remove()}
+          onDelete={() => setDeleteOpen(true)}
           onProvision={async (opts) => {
             setProvisioning(true); setError(''); setNotice('');
             try {
@@ -1373,9 +1435,23 @@ function EnquiriesTab({ apiFetch, onCreateQuotation, onOpenVendor, onNavigate, f
           onClose={() => setSelected(null)}
         />
       )}
+      </AnimatePresence>
 
+      <ConfirmDeleteModal
+        open={deleteOpen}
+        title="Delete Enquiry"
+        itemName={selected ? `${selected.name} — ${selected.restaurantName || selected.email || selected.phone}` : undefined}
+        description="This permanently deletes the enquiry/lead record, including its status history. Any linked demo account, quotation, or subscription is not removed — but the lead record itself cannot be recovered."
+        confirmLabel="Delete Enquiry"
+        deleting={deleteBusy}
+        onCancel={() => setDeleteOpen(false)}
+        onConfirm={remove}
+      />
+
+      <AnimatePresence>
       {leadModalOpen && (
         <LeadFormModal
+          key="lead-form"
           plans={plans}
           admins={admins}
           onClose={() => setLeadModalOpen(false)}
@@ -1387,6 +1463,7 @@ function EnquiriesTab({ apiFetch, onCreateQuotation, onOpenVendor, onNavigate, f
           apiFetch={apiFetch}
         />
       )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1442,8 +1519,7 @@ function EnquiryDetailModal({ enquiry, plans, admins, provisioning, converting, 
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-2xl max-h-[90vh] overflow-y-auto p-6" ariaLabel={`Enquiry: ${enquiry.restaurantName}`}>
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">{enquiry.restaurantName}</h2>
@@ -1632,8 +1708,7 @@ function EnquiryDetailModal({ enquiry, plans, admins, provisioning, converting, 
             <button className={btnGhost + ' text-red-600 border-red-200 hover:bg-red-50'} onClick={onDelete}><Trash2 className="w-4 h-4" /> Delete enquiry</button>
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1686,8 +1761,7 @@ function LeadFormModal({ plans, admins, apiFetch, onClose, onCreated }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-2xl max-h-[90vh] overflow-y-auto p-6" ariaLabel="Add lead">
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">Add Lead</h2>
@@ -1753,8 +1827,7 @@ function LeadFormModal({ plans, admins, apiFetch, onClose, onCreated }: {
             {saving ? 'Creating…' : 'Create Lead'}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1985,8 +2058,10 @@ function SubscriptionsTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typ
         </table>
       </div>
 
+      <AnimatePresence>
       {detail && (
         <SubscriptionDetailModal
+          key={detail.vendorId}
           detail={detail}
           apiFetch={apiFetch}
           onOpenVendor={onOpenVendor}
@@ -1994,6 +2069,7 @@ function SubscriptionsTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typ
           onChanged={() => { void load(); void openVendor(detail.vendorId); }}
         />
       )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -2023,8 +2099,7 @@ function SubscriptionDetailModal({ detail, apiFetch, onOpenVendor, onClose, onCh
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-xl max-h-[90vh] overflow-y-auto p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-xl max-h-[90vh] overflow-y-auto p-6" ariaLabel="Subscription detail">
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">Subscription — {detail.vendorId}</h2>
@@ -2096,8 +2171,7 @@ function SubscriptionDetailModal({ detail, apiFetch, onOpenVendor, onClose, onCh
             ))}
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -2556,9 +2630,9 @@ function UsageTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useA
       </div>
 
       {/* Vendor detail modal */}
+      <AnimatePresence>
       {detail && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => setDetail(null)}>
-          <div className={cardCls + ' w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6'} onClick={(e) => e.stopPropagation()}>
+        <Modal onClose={() => setDetail(null)} panelClassName="max-w-2xl max-h-[90vh] overflow-y-auto p-6" ariaLabel="Vendor usage detail">
             <div className="flex items-start justify-between mb-4">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-950">Usage — {vendors.find((v) => v.id === detail.vendorId)?.name || detail.vendorId}</h2>
@@ -2580,9 +2654,9 @@ function UsageTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useA
               ))}
               {detail.data.features.length === 0 && <p className="text-sm text-slate-400">No usage in this range.</p>}
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
+      </AnimatePresence>
     </div>
   );
 }

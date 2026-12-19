@@ -1,0 +1,20 @@
+PRE: matched 8/8 notificationTemplates
+  tpl-v-mxta91oz-em-confirm vendor=v-mxta91oz
+  tpl-v-mxta91oz-em-invoice vendor=v-mxta91oz
+  tpl-v-mxta91oz-wa-confirm vendor=v-mxta91oz
+  tpl-v-mxta91oz-wa-status vendor=v-mxta91oz
+  tpl-v-mxtawfhk-em-confirm vendor=v-mxtawfhk
+  tpl-v-mxtawfhk-em-invoice vendor=v-mxtawfhk
+  tpl-v-mxtawfhk-wa-confirm vendor=v-mxtawfhk
+  tpl-v-mxtawfhk-wa-status vendor=v-mxtawfhk
+PRE: unexpected extra templates for these vendors: 0
+PRE: sub status=trial vendorId=v-demo-mxt7fr07
+PRE: recommendation status=active vendorId=v-mxtawfhk
+BACKUP written: backups/notificationTemplates-orphans-1797674447698.json (8 docs)
+OP1 matched=1 modified=1
+OP2 deleted=8
+OP3 matched=1 modified=1
+POST: sub status=cancelled (was trial) adminNotes=Demo account provisioned from enquiry enq-mxt7dl73-ziqlma | Cancelled by admin cleanup: referenced vendor v-demo-mxt7fr07 no longer exists. Record retained for audit.
+POST: templates remaining for dead vendors=0 (was 8)
+POST: recommendation status=dismissed (was active)
+FINAL counts: {"vendors":2,"users":4,"subscriptions":2,"subscriptionHistory":4,"payments":2,"orders":3,"bills":2,"customers":3,"notificationLogs":214,"notificationTemplates":4,"planRecommendations":1,"demoVendorStatus":"active","liveVendorStatus":"active"}

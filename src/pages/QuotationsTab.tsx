@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileText, Printer, Send, X } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
+import { Check, Copy, FileText, Printer, Send, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/Toast';
 import type { NavigateFn } from './AdminSaasPage';
 import type {
   BillingInterval,
@@ -90,9 +94,12 @@ export default function QuotationsTab({ apiFetch, prefill, onPrefillConsumed, on
   const [filters, setFilters] = useState({ status: '', q: '', planId: '', enquiryId: '' });
   const [detail, setDetail] = useState<QuotationRow | null>(null);
   const [editing, setEditing] = useState<Quotation | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<QuotationRow | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [features, setFeatures] = useState<FeatureDefinition[]>([]);
   const [error, setError] = useState('');
+  const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -153,7 +160,7 @@ export default function QuotationsTab({ apiFetch, prefill, onPrefillConsumed, on
           method: 'POST',
           body: JSON.stringify(extra || {}),
         });
-        alert(`Converted to subscription ${data.subscriptionId}`);
+        toast.success(`Converted to subscription ${data.subscriptionId}`);
       } else {
         await apiFetch(`/api/admin/saas/quotations/${id}/status`, {
           method: 'POST',
@@ -173,9 +180,26 @@ export default function QuotationsTab({ apiFetch, prefill, onPrefillConsumed, on
   const duplicate = async (id: string) => {
     try {
       await apiFetch(`/api/admin/saas/quotations/${id}/duplicate`, { method: 'POST' });
+      toast.success('Quotation duplicated as a new draft.');
       await load();
     } catch (e) {
       setError((e as Error).message);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/quotations/${deleting.id}`, { method: 'DELETE' });
+      toast.success(`Quotation ${deleting.quotationNumber} deleted.`);
+      setDeleting(null);
+      if (detail?.id === deleting.id) setDetail(null);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to delete quotation.');
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -289,6 +313,15 @@ export default function QuotationsTab({ apiFetch, prefill, onPrefillConsumed, on
                     <div className="flex justify-end gap-1.5">
                       {r.status === 'draft' && <button className={btnGhost} onClick={() => setEditing(r)}>Edit</button>}
                       <button className={btnGhost} onClick={() => void duplicate(r.id)} title="Duplicate"><Copy className="w-3.5 h-3.5" /></button>
+                      {r.status === 'draft' && (
+                        <button
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs font-medium text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                          onClick={() => setDeleting(r)}
+                          title="Delete draft quotation"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -298,21 +331,37 @@ export default function QuotationsTab({ apiFetch, prefill, onPrefillConsumed, on
         </div>
       </div>
 
-      {editing && (
-        <QuotationFormModal
-          apiFetch={apiFetch}
-          plans={plans}
-          features={features}
-          quotation={editing === 'new' ? null : editing}
-          prefill={editing === 'new' ? prefill || undefined : undefined}
-          onClose={() => setEditing(null)}
-          onSaved={async () => { setEditing(null); await load(); }}
-        />
-      )}
+      <AnimatePresence>
+        {editing && (
+          <QuotationFormModal
+            key={editing === 'new' ? 'new' : editing.id}
+            apiFetch={apiFetch}
+            plans={plans}
+            features={features}
+            quotation={editing === 'new' ? null : editing}
+            prefill={editing === 'new' ? prefill || undefined : undefined}
+            onClose={() => setEditing(null)}
+            onSaved={async () => { setEditing(null); await load(); }}
+          />
+        )}
+      </AnimatePresence>
 
-      {detail && (
-        <QuotationDetailModal
-          quotation={detail}
+      <ConfirmDeleteModal
+        open={Boolean(deleting)}
+        title="Delete Quotation"
+        itemName={deleting ? `${deleting.quotationNumber} — ${deleting.clientName}` : undefined}
+        description="This permanently deletes the draft quotation. Only draft quotations can be deleted — sent, accepted, or converted quotations are preserved as business records. This cannot be undone."
+        confirmLabel="Delete Quotation"
+        deleting={deleteBusy}
+        onCancel={() => setDeleting(null)}
+        onConfirm={confirmDelete}
+      />
+
+      <AnimatePresence>
+        {detail && (
+          <QuotationDetailModal
+            key={detail.id}
+            quotation={detail}
           plans={plans}
           features={features}
           apiFetch={apiFetch}
@@ -322,13 +371,14 @@ export default function QuotationsTab({ apiFetch, prefill, onPrefillConsumed, on
           onClose={() => setDetail(null)}
           onAction={(action) => void act(detail.id, action)}
           onConvert={(vendorId, couponCode) => void act(detail.id, 'convert', { ...(vendorId ? { vendorId } : {}), ...(couponCode ? { couponCode } : {}) })}
-          onChanged={async () => {
-            const d = await apiFetch<{ quotation: QuotationRow }>(`/api/admin/saas/quotations/${detail.id}`);
-            setDetail(d.quotation);
-            await load();
-          }}
-        />
-      )}
+            onChanged={async () => {
+              const d = await apiFetch<{ quotation: QuotationRow }>(`/api/admin/saas/quotations/${detail.id}`);
+              setDetail(d.quotation);
+              await load();
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -432,8 +482,7 @@ function QuotationFormModal({ apiFetch, plans, features, quotation, prefill, onC
   }, [features]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className={cardCls + ' w-full max-w-3xl max-h-[92vh] overflow-y-auto p-6'} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} panelClassName="max-w-3xl max-h-[92vh] overflow-y-auto p-6" ariaLabel={isEdit ? `Edit quotation ${quotation?.quotationNumber}` : 'New quotation'}>
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-950">{isEdit ? `Edit ${quotation?.quotationNumber}` : 'New Quotation'}</h2>
@@ -591,8 +640,7 @@ function QuotationFormModal({ apiFetch, plans, features, quotation, prefill, onC
             {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create quotation'}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -638,14 +686,13 @@ function QuotationDetailModal({ quotation, plans, features, apiFetch, onOpenVend
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+    <Modal onClose={onClose} panelClassName="max-w-3xl max-h-[92vh] overflow-y-auto" ariaLabel={`Quotation ${quotation.quotationNumber}`}>
       <style>{`@media print {
         body * { visibility: hidden !important; }
         .quote-print, .quote-print * { visibility: visible !important; }
         .quote-print { position: fixed !important; inset: 0 !important; width: 100% !important; max-height: none !important; overflow: visible !important; box-shadow: none !important; border: none !important; }
         .no-print { display: none !important; }
       }`}</style>
-      <div className={cardCls + ' w-full max-w-3xl max-h-[92vh] overflow-y-auto'} onClick={(e) => e.stopPropagation()}>
         {/* Action bar — hidden in print */}
         <div className="no-print flex items-center justify-between p-4 border-b border-slate-100">
           <h2 className="font-display text-lg font-bold text-slate-950">{quotation.quotationNumber}</h2>
@@ -770,7 +817,6 @@ function QuotationDetailModal({ quotation, plans, features, apiFetch, onOpenVend
             <span>This is a computer-generated quotation and does not require a signature.</span>
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

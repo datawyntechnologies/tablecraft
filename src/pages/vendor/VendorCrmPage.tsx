@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import { ChevronLeft, ChevronRight, Mail, MessageSquare, Search, Send, Trash2, X } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { Modal } from '../../components/Modal';
 import { ViewToggle } from '../../components/ViewToggle';
 import { useViewModePreference } from '../../hooks/useViewModePreference';
 import type { Customer } from '../../shared/types';
@@ -502,9 +504,9 @@ export default function VendorCrmPage() {
         )}
       </div>
 
+      <AnimatePresence>
       {promoTarget && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4">
+        <Modal onClose={() => setPromoTarget(null)} panelClassName="max-w-md p-6 space-y-4" ariaLabel="Send promo offer">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold">
                 Send {promoChannel === 'whatsapp' ? 'WhatsApp' : 'Email'} Offer to {promoTarget.name}
@@ -534,9 +536,9 @@ export default function VendorCrmPage() {
                 {sending ? 'Sending...' : 'Send Promo Now'}
               </button>
             </form>
-          </div>
-        </div>
+        </Modal>
       )}
+      </AnimatePresence>
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
