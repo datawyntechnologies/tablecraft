@@ -157,12 +157,14 @@ import {
   markEnquiryDemoProvisioned,
   recordSubscriptionHistory,
   reorderSubscriptionPlans,
+  deleteSubscriptionHistoryEntry,
   supersedeDemoSubscriptions,
   resolveEffectiveEntitlements,
   updateDemoEnquiry,
   updateFeatureDefinition,
   updateSaasSettings,
   updateSubscription,
+  updateSubscriptionHistoryNotes,
   updateSubscriptionPlan,
 } from './server/saas.js';
 import { getSaasJobStatus, runSaasScheduledJobs } from './server/saas-jobs.js';
@@ -248,6 +250,7 @@ import type {
   Vendor,
   VendorPermissions,
   VendorRole,
+  VendorSubscription,
   VendorUser,
 } from './src/shared/types.js';
 
@@ -3300,6 +3303,53 @@ function configureApp(app: express.Express): void {
     res.json({ history: await listSubscriptionHistory(vendorId, 200) });
   });
 
+  // Admin correction of a history entry's notes (audit fields stay immutable).
+  app.patch('/api/admin/saas/subscription-history/:id', requireSuperAdmin, async (req, res) => {
+    const notes = typeof (req.body as { notes?: unknown }).notes === 'string'
+      ? ((req.body as { notes: string }).notes || '').slice(0, 2000)
+      : undefined;
+    if (notes === undefined) {
+      res.status(400).json({ error: 'notes (string) is required.' });
+      return;
+    }
+    const entry = await updateSubscriptionHistoryNotes(req.params.id, notes);
+    if (!entry) {
+      res.status(404).json({ error: 'History entry not found.' });
+      return;
+    }
+    res.json({ entry });
+  });
+
+  app.delete('/api/admin/saas/subscription-history/:id', requireSuperAdmin, async (req, res) => {
+    const ok = await deleteSubscriptionHistoryEntry(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'History entry not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Cancel a subscription record. Soft-cancel only — the document and its
+  // history/payments references are preserved for audit.
+  app.delete('/api/admin/saas/subscriptions/:subscriptionId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const existing = await listVendorSubscriptions();
+    const target = existing.find((s) => s.id === req.params.subscriptionId);
+    if (!target) {
+      res.status(404).json({ error: 'Subscription not found' });
+      return;
+    }
+    if (target.status === 'cancelled') {
+      res.json({ subscription: target });
+      return;
+    }
+    const subscription = await updateSubscription(req.params.subscriptionId, {
+      status: 'cancelled',
+      adminNotes: `Cancelled via admin SaaS billing (${req.authUser?.userId || 'admin'})`,
+    }, req.authUser?.userId);
+    invalidateEntitlementsCache(target.vendorId);
+    res.json({ subscription });
+  });
+
   // =========================================================================
   // DEMO ACCOUNTS & SAAS NOTIFICATIONS (Module 9.2)
   // =========================================================================
@@ -3349,6 +3399,62 @@ function configureApp(app: express.Express): void {
       actorId: req.authUser?.userId,
       notes: `Demo subscription ${sub.id} converted to paid subscription`,
     });
+    invalidateEntitlementsCache(sub.vendorId);
+    res.json({ subscription });
+  });
+
+  // Edit a demo subscription (expiry date / admin notes).
+  app.patch('/api/admin/saas/demos/:subscriptionId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const sub = (await listVendorSubscriptions()).find((s) => s.id === req.params.subscriptionId);
+    if (!sub || !sub.isDemo) {
+      res.status(404).json({ error: 'Demo subscription not found.' });
+      return;
+    }
+    const body = req.body as { demoExpiresAt?: string; adminNotes?: string };
+    const updates: Partial<VendorSubscription> = {};
+    if (body.demoExpiresAt !== undefined) {
+      const ms = Date.parse(body.demoExpiresAt);
+      if (!Number.isFinite(ms)) {
+        res.status(400).json({ error: 'demoExpiresAt must be a valid ISO date.' });
+        return;
+      }
+      updates.demoExpiresAt = new Date(ms).toISOString();
+      updates.trialEndsAt = updates.demoExpiresAt;
+    }
+    if (body.adminNotes !== undefined) updates.adminNotes = String(body.adminNotes).slice(0, 2000);
+    if (Object.keys(updates).length === 0) {
+      res.status(400).json({ error: 'Nothing to update — provide demoExpiresAt and/or adminNotes.' });
+      return;
+    }
+    const subscription = await updateSubscription(sub.id, updates, req.authUser?.userId);
+    await recordSubscriptionHistory({
+      vendorId: sub.vendorId,
+      action: 'updated',
+      actorId: req.authUser?.userId,
+      notes: updates.demoExpiresAt
+        ? `Demo expiry set to ${updates.demoExpiresAt}${updates.adminNotes ? ` — ${updates.adminNotes}` : ''}`
+        : updates.adminNotes,
+    });
+    invalidateEntitlementsCache(sub.vendorId);
+    res.json({ subscription });
+  });
+
+  // End a demo account early — soft-cancels the demo subscription so the
+  // vendor loses demo access. Vendor, users and history are preserved.
+  app.delete('/api/admin/saas/demos/:subscriptionId', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const sub = (await listVendorSubscriptions()).find((s) => s.id === req.params.subscriptionId);
+    if (!sub || !sub.isDemo) {
+      res.status(404).json({ error: 'Demo subscription not found.' });
+      return;
+    }
+    if (sub.status === 'cancelled') {
+      res.json({ subscription: sub });
+      return;
+    }
+    const subscription = await updateSubscription(sub.id, {
+      status: 'cancelled',
+      adminNotes: `Demo ended early via admin SaaS billing (${req.authUser?.userId || 'admin'})`,
+    }, req.authUser?.userId);
     invalidateEntitlementsCache(sub.vendorId);
     res.json({ subscription });
   });

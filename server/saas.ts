@@ -793,6 +793,21 @@ export async function listSubscriptionHistory(vendorId?: string, limit = 100): P
   return domMany<SubscriptionHistoryEntry>(docs as AnyDoc[]);
 }
 
+/** Admin-only correction of a history entry's notes. Audit fields are immutable. */
+export async function updateSubscriptionHistoryNotes(id: string, notes: string): Promise<SubscriptionHistoryEntry | null> {
+  const res = await SubscriptionHistoryModel.findOneAndUpdate(
+    { _id: id },
+    { $set: { notes } },
+    { returnDocument: 'after' }
+  ).lean();
+  return res ? (dom<SubscriptionHistoryEntry>(res as AnyDoc) ?? null) : null;
+}
+
+export async function deleteSubscriptionHistoryEntry(id: string): Promise<boolean> {
+  const res = await SubscriptionHistoryModel.deleteOne({ _id: id });
+  return res.deletedCount > 0;
+}
+
 export interface AssignSubscriptionInput {
   planId?: string;
   billingInterval?: BillingInterval;

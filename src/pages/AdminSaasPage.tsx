@@ -1843,12 +1843,15 @@ interface SubRow extends VendorSubscription {
 }
 
 function SubscriptionsTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useAuth>['apiFetch']; onOpenVendor?: (vendorId: string) => void }) {
+  const toast = useToast();
   const [subs, setSubs] = useState<SubRow[]>([]);
   const [vendors, setVendors] = useState<{ id: string; name: string }[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<SubscriptionDetail | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<SubRow | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [assignVendorId, setAssignVendorId] = useState('');
   const [assignPlanId, setAssignPlanId] = useState('');
   const [assignInterval, setAssignInterval] = useState<BillingInterval>('monthly');
@@ -1902,6 +1905,21 @@ function SubscriptionsTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typ
     }
     setAssignVendorId(''); setAssignPlanId(''); setAssignCoupon('');
     void load();
+  };
+
+  const cancelSubscription = async () => {
+    if (!cancelTarget) return;
+    setCancelBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/subscriptions/${cancelTarget.id}`, { method: 'DELETE' });
+      toast.success(`Subscription for ${cancelTarget.vendorName || cancelTarget.vendorId} cancelled.`);
+      setCancelTarget(null);
+      void load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to cancel subscription.');
+    } finally {
+      setCancelBusy(false);
+    }
   };
 
   const subscribedVendorIds = new Set(subs.map((s) => s.vendorId));
@@ -2051,12 +2069,41 @@ function SubscriptionsTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typ
                 <td className="px-4 py-3"><Badge tone={statusTone(s.effectiveStatus || s.status)}>{(s.effectiveStatus || s.status)}{s.isTrial ? ' (trial)' : ''}</Badge></td>
                 <td className="px-4 py-3 text-slate-600 text-xs">{fmtDate(s.isDemo ? s.demoExpiresAt : s.currentPeriodEnd)}</td>
                 <td className="px-4 py-3"><Badge tone={s.paymentStatus === 'paid' ? 'green' : 'amber'}>{s.paymentStatus}</Badge></td>
-                <td className="px-4 py-3 text-right"><button className={btnGhost} onClick={() => void openVendor(s.vendorId)}>Manage</button></td>
+                <td className="px-4 py-3 text-right">
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                      title="Edit subscription"
+                      onClick={() => void openVendor(s.vendorId)}
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer disabled:opacity-40"
+                      title={s.status === 'cancelled' ? 'Already cancelled' : 'Cancel subscription'}
+                      disabled={s.status === 'cancelled'}
+                      onClick={() => setCancelTarget(s)}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      <ConfirmDeleteModal
+        open={Boolean(cancelTarget)}
+        title="Cancel Subscription"
+        itemName={cancelTarget ? `${cancelTarget.vendorName || cancelTarget.vendorId} — ${cancelTarget.planName || cancelTarget.planId || 'Custom'}` : undefined}
+        description="This cancels the vendor's subscription — they immediately lose plan-gated features on their next request. The subscription record, payment history and audit trail are preserved; this cannot be undone from this screen."
+        confirmLabel="Cancel Subscription"
+        deleting={cancelBusy}
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => void cancelSubscription()}
+      />
 
       <AnimatePresence>
       {detail && (
@@ -2179,17 +2226,61 @@ function SubscriptionDetailModal({ detail, apiFetch, onOpenVendor, onClose, onCh
 // History tab
 // ---------------------------------------------------------------------------
 function HistoryTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFetch'] }) {
+  const toast = useToast();
   const [history, setHistory] = useState<SubscriptionHistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [editTarget, setEditTarget] = useState<SubscriptionHistoryEntry | null>(null);
+  const [editNotes, setEditNotes] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SubscriptionHistoryEntry | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const data = await apiFetch<{ history: SubscriptionHistoryEntry[] }>('/api/admin/saas/subscription-history');
-        setHistory(data.history);
-      } finally { setLoading(false); }
-    })();
+  const load = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ history: SubscriptionHistoryEntry[] }>('/api/admin/saas/subscription-history');
+      setHistory(data.history);
+    } finally { setLoading(false); }
   }, [apiFetch]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const openEdit = (h: SubscriptionHistoryEntry) => {
+    setEditTarget(h);
+    setEditNotes(h.notes || '');
+  };
+
+  const saveNotes = async () => {
+    if (!editTarget) return;
+    setEditBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/subscription-history/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ notes: editNotes }),
+      });
+      toast.success('History note updated.');
+      setEditTarget(null);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to update note.');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const removeEntry = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/subscription-history/${deleteTarget.id}`, { method: 'DELETE' });
+      toast.success('History entry deleted.');
+      setDeleteTarget(null);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to delete history entry.');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   return (
     <div className={cardCls + ' overflow-hidden'}>
@@ -2201,24 +2292,81 @@ function HistoryTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFet
             <th className="px-4 py-3">Action</th>
             <th className="px-4 py-3">Plan change</th>
             <th className="px-4 py-3">Notes</th>
+            <th className="px-4 py-3 text-right">Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
           {loading ? (
-            <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-400">Loading…</td></tr>
+            <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-400">Loading…</td></tr>
           ) : history.length === 0 ? (
-            <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-400">No subscription history yet.</td></tr>
+            <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-400">No subscription history yet.</td></tr>
           ) : history.map((h) => (
-            <tr key={h.id}>
+            <tr key={h.id} className="hover:bg-slate-50">
               <td className="px-4 py-3 text-slate-500 text-xs whitespace-nowrap">{fmtDate(h.createdAt)}</td>
               <td className="px-4 py-3 font-mono text-xs text-slate-700">{h.vendorId}</td>
               <td className="px-4 py-3"><Badge tone={statusTone(h.action)}>{h.action.replace(/_/g, ' ')}</Badge></td>
               <td className="px-4 py-3 text-xs text-slate-500">{h.fromPlanId || '—'} → {h.toPlanId || '—'}</td>
-              <td className="px-4 py-3 text-xs text-slate-500">{h.notes || '—'}</td>
+              <td className="px-4 py-3 text-xs text-slate-500 max-w-xs truncate" title={h.notes}>{h.notes || '—'}</td>
+              <td className="px-4 py-3 text-right">
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                    title="Edit note"
+                    onClick={() => openEdit(h)}
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                    title="Delete entry"
+                    onClick={() => setDeleteTarget(h)}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
+
+      <AnimatePresence>
+      {editTarget && (
+        <Modal onClose={() => setEditTarget(null)} panelClassName="max-w-md p-6" ariaLabel="Edit history note" disableBackdropClose={editBusy}>
+          <h2 className="font-display text-lg font-bold text-slate-950">Edit history note</h2>
+          <p className="text-xs text-slate-500 mt-1">
+            {editTarget.action.replace(/_/g, ' ')} · {editTarget.vendorId} · {fmtDate(editTarget.createdAt)}
+          </p>
+          <div className="mt-4">
+            <label className={labelCls}>Notes</label>
+            <textarea
+              className={inputCls + ' min-h-24 resize-y'}
+              value={editNotes}
+              onChange={(e) => setEditNotes(e.target.value)}
+              placeholder="Audit note…"
+            />
+          </div>
+          <p className="text-[11px] text-slate-400 mt-2">Only the note text can be corrected — action, vendor and timestamp are immutable audit fields.</p>
+          <div className="flex justify-end gap-2 mt-5">
+            <button className={btnGhost} disabled={editBusy} onClick={() => setEditTarget(null)}>Cancel</button>
+            <button className={btnPrimary} disabled={editBusy} onClick={() => void saveNotes()}>
+              {editBusy ? 'Saving…' : 'Save note'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      </AnimatePresence>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Delete History Entry"
+        itemName={deleteTarget ? `${deleteTarget.action.replace(/_/g, ' ')} — ${deleteTarget.vendorId} · ${fmtDate(deleteTarget.createdAt)}` : undefined}
+        description="This permanently removes the entry from the subscription audit trail. Use this only for erroneous test entries — legitimate history should be preserved. This action cannot be undone."
+        confirmLabel="Delete Entry"
+        deleting={deleteBusy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void removeEntry()}
+      />
     </div>
   );
 }
@@ -2227,6 +2375,7 @@ function HistoryTab({ apiFetch }: { apiFetch: ReturnType<typeof useAuth>['apiFet
 // Demo Accounts tab (Module 9.2 — automated demo expiry management)
 // ---------------------------------------------------------------------------
 function DemosTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useAuth>['apiFetch']; onOpenVendor?: (vendorId: string) => void }) {
+  const toast = useToast();
   const [demos, setDemos] = useState<DemoSubscriptionInfo[]>([]);
   const [notifications, setNotifications] = useState<SaasNotification[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
@@ -2236,6 +2385,12 @@ function DemosTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useA
   const [busy, setBusy] = useState<string | null>(null);
   const [extendDays, setExtendDays] = useState<Record<string, number>>({});
   const [convertPlan, setConvertPlan] = useState<Record<string, string>>({});
+  const [editDemo, setEditDemo] = useState<DemoSubscriptionInfo | null>(null);
+  const [editExpiry, setEditExpiry] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [deleteDemo, setDeleteDemo] = useState<DemoSubscriptionInfo | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -2266,6 +2421,48 @@ function DemosTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useA
 
   const expiringSoon = demos.filter((d) => !d.expired && (d.daysRemaining ?? 99) <= 3).length;
   const expiredCount = demos.filter((d) => d.expired).length;
+
+  const openEdit = (d: DemoSubscriptionInfo) => {
+    setEditDemo(d);
+    setEditExpiry(d.subscription.demoExpiresAt ? d.subscription.demoExpiresAt.slice(0, 10) : '');
+    setEditNotes(d.subscription.adminNotes || '');
+  };
+
+  const saveDemo = async () => {
+    if (!editDemo) return;
+    setEditBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/demos/${editDemo.subscription.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          demoExpiresAt: editExpiry ? new Date(`${editExpiry}T23:59:59.999Z`).toISOString() : undefined,
+          adminNotes: editNotes,
+        }),
+      });
+      toast.success('Demo account updated.');
+      setEditDemo(null);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to update demo.');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const endDemo = async () => {
+    if (!deleteDemo) return;
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/admin/saas/demos/${deleteDemo.subscription.id}`, { method: 'DELETE' });
+      toast.success(`Demo account for ${deleteDemo.vendorName || deleteDemo.subscription.vendorId} ended.`);
+      setDeleteDemo(null);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message || 'Failed to end demo.');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -2354,6 +2551,21 @@ function DemosTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useA
                           disabled={busy === sub.id || !convertPlan[sub.id]}
                           onClick={() => void act(`${sub.id}-conv`, () => apiFetch(`/api/admin/saas/demos/${sub.id}/convert`, { method: 'POST', body: JSON.stringify({ planId: convertPlan[sub.id], billingInterval: 'monthly' }) }), 'Demo converted to paid subscription.')}
                         >Convert</button>
+                        <button
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                          title="Edit demo"
+                          onClick={() => openEdit(d)}
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer disabled:opacity-40"
+                          title={sub.status === 'cancelled' ? 'Demo already ended' : 'End demo early'}
+                          disabled={sub.status === 'cancelled' || deleteBusy}
+                          onClick={() => setDeleteDemo(d)}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -2397,6 +2609,49 @@ function DemosTab({ apiFetch, onOpenVendor }: { apiFetch: ReturnType<typeof useA
           </div>
         )}
       </div>
+
+      <AnimatePresence>
+      {editDemo && (
+        <Modal
+          onClose={() => setEditDemo(null)}
+          panelClassName="max-w-md p-6"
+          ariaLabel={`Edit demo — ${editDemo.vendorName || editDemo.subscription.vendorId}`}
+          disableBackdropClose={editBusy}
+        >
+          <h2 className="font-display text-lg font-bold text-slate-950">
+            Edit demo — {editDemo.vendorName || editDemo.subscription.vendorId}
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">Adjust the demo expiry date or admin notes. The vendor record and usage history are not affected.</p>
+          <div className="mt-4 space-y-4">
+            <div>
+              <label className={labelCls}>Demo expiry date</label>
+              <input type="date" className={inputCls} value={editExpiry} onChange={(e) => setEditExpiry(e.target.value)} />
+            </div>
+            <div>
+              <label className={labelCls}>Admin notes</label>
+              <textarea className={inputCls + ' min-h-20 resize-y'} value={editNotes} onChange={(e) => setEditNotes(e.target.value)} placeholder="Internal note…" />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 mt-5">
+            <button className={btnGhost} disabled={editBusy} onClick={() => setEditDemo(null)}>Cancel</button>
+            <button className={btnPrimary} disabled={editBusy} onClick={() => void saveDemo()}>
+              {editBusy ? 'Saving…' : 'Save changes'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      </AnimatePresence>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteDemo)}
+        title="End Demo Account"
+        itemName={deleteDemo ? `${deleteDemo.vendorName || deleteDemo.subscription.vendorId} (demo expires ${fmtDate(deleteDemo.subscription.demoExpiresAt)})` : undefined}
+        description="This ends the demo early — the subscription is cancelled and the vendor immediately loses demo access. The vendor account, users, orders and audit history are preserved. This cannot be undone from this screen."
+        confirmLabel="End Demo"
+        deleting={deleteBusy}
+        onCancel={() => setDeleteDemo(null)}
+        onConfirm={() => void endDemo()}
+      />
     </div>
   );
 }
