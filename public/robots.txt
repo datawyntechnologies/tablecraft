@@ -3,4 +3,4 @@ Allow: /
 Allow: /r/
 Disallow: /admin/
 Disallow: /vendor/
-Sitemap: https://table-cart.vercel.app/sitemap.xml
+Sitemap: https://tablecraft.datawyntechnologies.com/sitemap.xml
