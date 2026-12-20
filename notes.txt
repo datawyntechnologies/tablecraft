@@ -1,9 +1,467 @@
-1. In the admin dashboard the saas & Billing page add action button (edit, delete) for the tables
-2. And when user click on delete show the confirmation modal popup and remove the Default alert popup
-3. And remove all the test data's
-4. Add smooth trasition animation for both admin and vendor dashboard
-5. In the login page don't show the button switch to vendor and switch to admin. 
-6. Change the login page ui ux much better and for the admin dashboard add the admin logo which was added in the admin setting
+# Devin Task: Build a Dynamic, Customizable TableCraft Login Page
 
+## Project Details
 
-i have changed the https://tablecart.datawyntechnologies.com/ to https://tablecraft.datawyntechnologies.com/ so make this changes in my code
+Project: TableCraft – Multi-Tenant Restaurant Management SaaS
+
+Production URL: https://tablecraft.datawyntechnologies.com/
+
+Frontend: React 19, TypeScript, Vite, Tailwind CSS 4  
+Backend: Node.js, Express, TypeScript  
+Database: MongoDB Atlas, Mongoose  
+Animations: Motion  
+Deployment: Vercel
+
+## 1. Main Objective
+
+Redesign the existing unified login page to match the reference login design provided.
+
+The design should be:
+- Modern and premium.
+- Minimal and clean.
+- Restaurant-industry focused.
+- Fully responsive.
+- Easy to customize through the Admin and Vendor dashboards.
+
+Do not hardcode the logo, brand name, headline, descriptions, background images, or other branding content.
+
+Everything displayed on the login page must be fetched dynamically from the backend and database.
+
+## 2. Login Page UI/UX Design
+
+Follow the generated reference design.
+
+### Desktop Layout
+
+Create a two-column split-screen layout.
+
+**Left section – Branding and visual content**
+
+Display:
+- Brand logo.
+- Brand name.
+- Main headline.
+- Highlighted headline text.
+- Short tagline.
+- Supporting description.
+- Large restaurant background image.
+- Optional decorative accent shapes.
+
+Example content:
+
+Brand name:
+TableCraft
+
+Main headline:
+Welcome to TableCraft
+
+Highlighted text:
+TableCraft
+
+Tagline:
+Manage. Serve. Grow.
+
+Description:
+The complete restaurant management platform for your business.
+
+Use a premium restaurant photograph as the background, with a dark overlay to maintain text readability.
+
+Keep the content minimal. Do not add unnecessary feature lists, dashboard previews, statistics, or multiple promotional sections.
+
+**Right section – Login card**
+
+Display:
+- Small brand logo or icon.
+- Login heading.
+- Short description.
+- Email or username field.
+- Password field.
+- Show/hide password button.
+- Remember me checkbox, only if supported by the actual authentication/session implementation.
+- Forgot password link, only if a functional recovery flow exists.
+- Sign In button.
+- Small security message.
+
+Suggested content:
+
+Heading:
+Sign in to your account
+
+Description:
+Access your restaurant dashboard.
+
+Button:
+Sign in →
+
+Footer:
+Secure & Trusted
+
+Keep the card white with rounded corners, subtle shadows, and clean spacing.
+
+Use orange as the primary accent color, with dark navy or black for text.
+
+### Mobile Layout
+
+- Hide or simplify the large desktop restaurant background section.
+- Show a compact logo and brand name at the top.
+- Display the login card prominently.
+- Keep the form centered and full-width within comfortable page margins.
+- Avoid horizontal scrolling.
+- Maintain proper input sizes and touch targets.
+- Keep animations subtle.
+
+### Design Requirements
+
+- Use the existing Tailwind CSS and Motion setup.
+- Use Lucide icons.
+- Use consistent spacing and typography.
+- Use smooth transitions.
+- Respect reduced-motion preferences.
+- Avoid excessive gradients, animations, and decorative content.
+- Maintain accessibility and keyboard navigation.
+
+## 3. Dynamic Branding and Login Content Management
+
+Create a dedicated login page customization section in the dashboard.
+
+Suggested location:
+
+Super Admin Dashboard → Settings → Platform Branding → Login Page
+
+Vendor Dashboard → Settings → Branding → Login Page
+
+The login page should retrieve its configuration from the backend.
+
+### A. Brand Identity
+
+Allow authorized users to manage:
+
+- Brand logo.
+- Brand name.
+- Optional brand icon.
+- Primary brand color.
+- Secondary brand color.
+- Button color.
+- Background color.
+
+### B. Left Section Content
+
+Provide editable fields:
+
+| Field | Example |
+|---|---|
+| Main heading | Welcome to TableCraft |
+| Highlighted text | TableCraft |
+| Tagline | Manage. Serve. Grow. |
+| Description | The complete restaurant management platform for your business. |
+| Background image | Restaurant interior / food photography |
+| Image overlay | Adjustable dark overlay |
+| Decorative image | Optional |
+
+Allow the user to upload images through the existing media upload/storage system.
+
+### C. Right Section Content
+
+Provide editable fields:
+
+| Field | Example |
+|---|---|
+| Login heading | Sign in to your account |
+| Login description | Access your restaurant dashboard. |
+| Button label | Sign in |
+| Security message | Secure & Trusted |
+| Login card logo | Brand icon |
+
+Do not allow customization to remove essential login fields or compromise the authentication workflow.
+
+### D. Image Management
+
+Support:
+- Logo upload.
+- Background image upload.
+- Optional secondary image upload.
+- Image preview.
+- Replace image.
+- Remove image.
+- Image cropping or positioning if supported.
+- Recommended image dimensions and formats.
+
+Use the existing Cloudinary or other project image-storage integration. Do not introduce another image hosting provider unnecessarily.
+
+Store image URLs and metadata in MongoDB, not binary image data.
+
+### E. Preview and Publishing
+
+Provide a live preview in the dashboard.
+
+Admin/Vendor should be able to:
+- Edit login content.
+- Preview desktop design.
+- Preview mobile design.
+- Upload and replace images.
+- Save as draft.
+- Publish changes.
+- Restore default branding.
+
+Changes should appear on the corresponding login page without requiring a frontend rebuild.
+
+Use proper cache invalidation or short-lived caching so published changes appear promptly.
+
+## 4. Super Admin and Vendor Customization Rules
+
+This is an important multi-tenant requirement.
+
+### Super Admin
+
+Super Admin controls the platform's default login page.
+
+Super Admin can:
+- Change the platform logo and name.
+- Change login background images.
+- Edit headline and descriptions.
+- Configure colors.
+- Publish platform-wide branding.
+- Restore default platform branding.
+
+### Vendor
+
+Each Vendor can customize their own tenant branding.
+
+Vendor can:
+- Upload their restaurant or business logo.
+- Change their restaurant/business name.
+- Upload their own login background image.
+- Edit their login headline.
+- Edit their tagline and description.
+- Configure their tenant-level login colors.
+- Preview and publish their changes.
+
+Vendor customization must never affect another vendor or the platform-wide Super Admin branding.
+
+### Important tenant resolution rule
+
+The existing unified login supports both Super Admin and Vendor authentication.
+
+Do not allow a Vendor to overwrite the global login page.
+
+Determine the correct tenant branding before login using an available tenant identifier, such as:
+- Vendor-specific custom domain.
+- Vendor-specific subdomain.
+- Explicit vendor login route or slug.
+
+If the user visits the main TableCraft login URL without a vendor identifier, display the Super Admin-controlled platform branding.
+
+If the user visits a vendor-specific login URL, load that vendor's published branding.
+
+If no vendor-specific branding exists, use the platform default.
+
+Do not guess the vendor from email or username before authentication.
+
+If the existing application does not have a reliable vendor-specific login URL or domain mechanism, implement the branding management and preview first, and clearly report what routing support is needed before exposing vendor-specific login branding.
+
+## 5. Database Structure
+
+Inspect existing platform settings, vendor settings, branding, and image models before adding new collections.
+
+Prefer extending the existing models.
+
+A possible configuration structure:
+
+loginBranding: {
+  logoUrl: String,
+  brandName: String,
+  primaryColor: String,
+  secondaryColor: String,
+  buttonColor: String,
+
+  leftSection: {
+    heading: String,
+    highlightedText: String,
+    tagline: String,
+    description: String,
+    backgroundImageUrl: String,
+    overlayOpacity: Number
+  },
+
+  loginCard: {
+    logoUrl: String,
+    heading: String,
+    description: String,
+    buttonLabel: String,
+    securityMessage: String
+  },
+
+  isPublished: Boolean,
+  updatedAt: Date
+}
+
+This is a suggested structure, not a requirement to create a duplicate model.
+
+Platform branding must be stored separately from vendor-specific branding, with proper vendor ownership and tenant isolation.
+
+Add sensible defaults for existing records.
+
+## 6. Backend APIs
+
+Implement secure APIs for:
+
+Platform branding:
+- GET public platform login branding.
+- GET Admin login branding settings.
+- PUT update platform login branding.
+- POST publish platform branding.
+- POST restore default platform branding.
+
+Vendor branding:
+- GET current vendor login branding.
+- PUT update vendor login branding.
+- POST publish vendor branding.
+- POST restore vendor default branding.
+
+Requirements:
+- Super Admin-only access for platform branding modifications.
+- Authenticated Vendor access for their own branding modifications.
+- Strict tenant isolation.
+- Validate all content and image URLs.
+- Prevent vendors from accessing or changing another vendor's branding.
+- Public login branding endpoint must expose only non-sensitive display configuration.
+- Never expose credentials, private settings, or internal database information.
+
+Use the existing API conventions and authentication middleware.
+
+## 7. Login Authentication Must Remain Unchanged
+
+Do not break the existing unified Admin/Vendor authentication.
+
+Preserve:
+- Existing login API.
+- Password validation.
+- Session handling.
+- Role detection.
+- Super Admin redirect to `/admin/dashboard`.
+- Vendor/staff permission-based redirect to `/vendor/*`.
+- Existing logout functionality.
+- Existing authentication guards.
+- Existing 12-hour session behavior, if unchanged in the current implementation.
+
+Branding is presentation only. It must never determine a user's role or permissions.
+
+## 8. Default Content
+
+Use the following default content for the initial platform login page:
+
+Brand Name:
+TableCraft
+
+Main Heading:
+Welcome to TableCraft
+
+Highlighted Text:
+TableCraft
+
+Tagline:
+Manage. Serve. Grow.
+
+Description:
+The complete restaurant management platform for your business.
+
+Login Heading:
+Sign in to your account
+
+Login Description:
+Access your restaurant dashboard.
+
+Email Field:
+Email or username
+
+Password Field:
+Password
+
+Button:
+Sign in
+
+Security Message:
+Secure & Trusted
+
+These values should be editable from the dashboard.
+
+## 9. Reference Images and Asset Placement
+
+Use the previously generated login design as the UI reference.
+
+The design contains:
+
+1. Restaurant interior photograph as the left background.
+2. Food photograph near the bottom-left, integrated into the background composition.
+3. TableCraft logo and brand name at the upper-left.
+4. Main headline and tagline on the left.
+5. White login card on the right.
+6. Small brand icon above the login form.
+7. Orange sign-in button.
+
+All uploaded images and branding assets must be dynamically loaded from the database.
+
+Do not hardcode generated image URLs in the React components.
+
+If the background image is missing, use a tasteful default background and maintain readable text.
+
+Use a default fallback logo if the uploaded logo is unavailable.
+
+## 10. Final Testing
+
+Test:
+
+- Platform branding loads correctly.
+- Vendor branding loads only for its own tenant.
+- Admin changes do not overwrite vendor branding.
+- Vendor changes do not affect other vendors.
+- Logo and background image uploads work.
+- Published changes appear without a rebuild.
+- Desktop, tablet, and mobile layouts.
+- Login works for Super Admin.
+- Login works for Vendors and staff.
+- Role-based redirects work.
+- Existing sessions and logout work.
+- Default branding works when no customization exists.
+- Invalid or missing images have graceful fallbacks.
+- Unauthorized users cannot modify branding.
+
+Run:
+
+npm run lint
+npm run build
+npx tsx scripts/test-saas-access.ts
+npx tsx scripts/test-saas-command.ts
+npx tsx scripts/test-saas-operations.ts
+
+Add relevant new tests.
+
+## 11. Final Implementation Report
+
+Provide:
+
+1. Files created and modified.
+2. Components redesigned.
+3. Database model changes.
+4. API endpoints added or modified.
+5. Admin branding settings functionality.
+6. Vendor branding settings functionality.
+7. Image upload/storage implementation.
+8. Tenant-specific branding resolution logic.
+9. Authentication compatibility verification.
+10. Responsive testing results.
+11. Lint/build/test results.
+12. Any manual deployment requirements.
+
+## Critical Instructions
+
+- Do not hardcode branding content or image URLs.
+- Do not break unified Admin/Vendor login.
+- Do not expose global platform branding controls to Vendors.
+- Do not allow cross-tenant branding changes.
+- Do not change the production domain.
+- Do not modify existing customer, order, payment, or subscription records.
+- Do not create duplicate branding models if existing settings can be extended.
+- Do not redesign unrelated dashboard pages.
+
+Build the login experience to match the reference design while making its branding and content fully manageable through the dashboards.

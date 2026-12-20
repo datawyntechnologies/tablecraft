@@ -14,7 +14,6 @@ import {
   Search,
   Tag,
   Twitter,
-  Users,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
@@ -208,22 +207,6 @@ export function PublicWebsiteNavbar({ onSearchClick }: PublicWebsiteNavbarProps)
               <span>{demoCtaText}</span>
             </button>
           )}
-          <div className="pt-2 mt-2 border-t border-white/10 grid grid-cols-2 gap-2">
-            <Link
-              to="/vendor/login"
-              onClick={() => setMobileMenuOpen(false)}
-              className="px-3 py-2 rounded-xl bg-white/10 text-stone-200 text-xs font-semibold text-center"
-            >
-              Vendor Login
-            </Link>
-            <Link
-              to="/admin/login"
-              onClick={() => setMobileMenuOpen(false)}
-              className="px-3 py-2 rounded-xl bg-white/10 text-stone-200 text-xs font-semibold text-center"
-            >
-              Super Admin
-            </Link>
-          </div>
         </nav>
       )}
       {scannerOpen && (
@@ -386,17 +369,6 @@ export function PublicWebsiteFooter() {
           <p>
             &copy; {new Date().getFullYear()} {platform.companyName}. All rights reserved.
           </p>
-          <div className="flex flex-wrap items-center gap-4">
-            <Link to="/vendor/login" className="hover:text-white">
-              Vendor Portal
-            </Link>
-            <Link to="/admin/login" className="hover:text-white">
-              Super Admin
-            </Link>
-            <a href="/sitemap.xml" target="_blank" rel="noreferrer" className="hover:text-white">
-              Sitemap
-            </a>
-          </div>
         </div>
       </div>
     </footer>
@@ -413,7 +385,7 @@ export function PublicMobileBottomNav() {
   return (
     <nav
       aria-label="Mobile bottom navigation"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 w-full max-w-full h-14 bg-white border-t border-stone-200 grid grid-cols-4 items-center px-2"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 w-full max-w-full h-14 bg-white border-t border-stone-200 grid grid-cols-3 items-center px-2"
     >
       <Link
         to="/restaurants"
@@ -441,13 +413,6 @@ export function PublicMobileBottomNav() {
       >
         <Info className="w-4 h-4" />
         <span className="text-[10px] font-medium mt-0.5">About</span>
-      </Link>
-      <Link
-        to="/vendor/login"
-        className="min-h-[44px] flex flex-col items-center justify-center text-stone-600"
-      >
-        <Users className="w-4 h-4" />
-        <span className="text-[10px] font-medium mt-0.5">Login</span>
       </Link>
     </nav>
   );
