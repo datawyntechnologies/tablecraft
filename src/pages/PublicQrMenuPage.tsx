@@ -36,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandMark, DishVisual } from '../components/BrandMark';
+import { ComboItemsList } from '../components/ComboItemsList';
 import { OfferPopupModal } from '../components/OfferPopupModal';
 import { PaymentGatewayModal } from '../components/PaymentGatewayModal';
 import { SeoHead } from '../components/SeoHead';
@@ -46,10 +47,12 @@ import type {
   MenuItem,
   MenuModifier,
   Order,
+  OrderComboComponent,
   OrderStatus,
   OrderType,
   PaymentIntentResponse,
   PublicVendorProfile,
+  PublicOfferStatus,
   ReviewSummary,
   SpecialOffer,
 } from '../shared/types';
@@ -177,6 +180,9 @@ export default function PublicQrMenuPage() {
   const [manualPromoInput, setManualPromoInput] = useState(promoParam.toUpperCase());
   const [promoFeedback, setPromoFeedback] = useState('');
   const [offerPopupOpen, setOfferPopupOpen] = useState(false);
+  // Server-computed per-offer usage for the current guest — drives the bell
+  // badge so redeemed/exhausted offers stop counting as "new".
+  const [offerStatuses, setOfferStatuses] = useState<PublicOfferStatus[]>([]);
 
   // Cart & Checkout
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -303,6 +309,34 @@ export default function PublicQrMenuPage() {
   useEffect(() => {
     loadStorefront();
   }, [loadStorefront]);
+
+  // Fetch per-offer usage status for the guest identity stored in
+  // sessionStorage — the bell badge only counts offers still redeemable.
+  const loadOfferStatuses = useCallback(async () => {
+    if (!vendorSlug) return;
+    try {
+      const params = new URLSearchParams();
+      const name = sessionStorage.getItem('tc_guest_name');
+      const phone = sessionStorage.getItem('tc_guest_phone');
+      const email = sessionStorage.getItem('tc_guest_email');
+      if (name) params.set('name', name);
+      if (phone) params.set('phone', phone);
+      if (email) params.set('email', email);
+      const qs = params.toString();
+      const res = await fetch(
+        apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offer-statuses${qs ? `?${qs}` : ''}`)
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { statuses?: PublicOfferStatus[] };
+      setOfferStatuses(data.statuses || []);
+    } catch {
+      // Badge is decorative — silently keep the previous count on failure.
+    }
+  }, [vendorSlug]);
+
+  useEffect(() => {
+    void loadOfferStatuses();
+  }, [loadOfferStatuses, vendor?.id]);
 
   useEffect(() => {
     if (!vendor) return;
@@ -433,8 +467,50 @@ export default function PublicQrMenuPage() {
     });
   }, [menuItems, activeCategory, dietaryFilter, search]);
 
+  // Resolve a combo's components against the live menu for display (names and
+  // per-unit prices). Order snapshots are stored server-side at checkout.
+  const comboComponentsFor = useCallback(
+    (dish: MenuItem): OrderComboComponent[] =>
+      (dish.comboItems || []).map((c) => {
+        const m = menuItems.find((x) => x.id === c.menuItemId);
+        return {
+          menuItemId: c.menuItemId,
+          name: m?.name || 'Item',
+          qty: c.qty,
+          unitPrice: m?.price || 0,
+        };
+      }),
+    [menuItems]
+  );
+
+  const comboInfoFor = useCallback(
+    (dish: MenuItem) => {
+      if ((dish.productType || 'single') !== 'combo') return null;
+      const parts = comboComponentsFor(dish);
+      if (parts.length === 0) return null;
+      const original = parts.reduce((s, p) => s + p.unitPrice * p.qty, 0);
+      // A combo is only orderable while every component is still on the menu
+      // and available — mirrors the server-side snapshot validation.
+      const unavailable = (dish.comboItems || []).some((c) => {
+        const m = menuItems.find((x) => x.id === c.menuItemId);
+        return !m || m.available === false || (m.productType || 'single') === 'combo';
+      });
+      return { parts, original, savings: Math.max(0, original - dish.price), unavailable };
+    },
+    [comboComponentsFor, menuItems]
+  );
+
+  const isDishOrderable = useCallback(
+    (dish: MenuItem) => {
+      if (!dish.available) return false;
+      const combo = comboInfoFor(dish);
+      return !(combo && combo.unavailable);
+    },
+    [comboInfoFor]
+  );
+
   const addToCart = (dish: MenuItem) => {
-    if (!dish.available) return;
+    if (!isDishOrderable(dish)) return;
     setCart((prev) => {
       const existing = prev.find((c) => c.dish.id === dish.id && c.modifiers.length === 0 && !c.notes);
       if (existing) {
@@ -487,6 +563,20 @@ export default function PublicQrMenuPage() {
     () => (vendor?.settings.specialOffers || []).filter((o) => o.active),
     [vendor?.settings.specialOffers]
   );
+
+  // Offers the current guest can still redeem — drives the bell badge so a
+  // used-up offer stops counting as unread/new.
+  const usableOfferCount = useMemo(() => {
+    if (offerStatuses.length === 0) {
+      return activeOffers.length + (vendor?.settings.offerPopup?.enabled ? 1 : 0);
+    }
+    return offerStatuses.filter(
+      (s) =>
+        s.active &&
+        (s.customerRemaining === undefined || s.customerRemaining > 0) &&
+        (s.totalRemaining === undefined || s.totalRemaining > 0)
+    ).length;
+  }, [offerStatuses, activeOffers.length, vendor?.settings.offerPopup?.enabled]);
 
   const allPromoPool = useMemo(() => {
     const list: { code: string; discountType: 'percent' | 'flat'; discountValue: number; minOrder: number; title: string }[] = [
@@ -554,7 +644,7 @@ export default function PublicQrMenuPage() {
       : 0;
   const cartTotal = Number((taxableSubtotal + cartTax + deliveryFee).toFixed(2));
 
-  const applyPromoCode = (code: string) => {
+  const applyPromoCode = async (code: string) => {
     const clean = code.trim().toUpperCase();
     if (!clean) return;
     const found = allPromoPool.find((o) => o.code.toUpperCase() === clean);
@@ -564,11 +654,47 @@ export default function PublicQrMenuPage() {
     }
     setAppliedPromoCode(clean);
     setManualPromoInput(clean);
-    setPromoFeedback(
-      cartSubtotal >= found.minOrder
-        ? `Offer ${clean} applied!`
-        : `Offer ${clean} saved — add ${vendor?.settings.currencySymbol || '₹'}${(found.minOrder - cartSubtotal).toFixed(0)} more to unlock.`
-    );
+    // Server-side validation covers validity windows, per-customer and total
+    // redemption limits — the local pool only knows the raw discount config.
+    try {
+      const res = await fetch(
+        apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offers/validate`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: clean,
+            subtotal: cartSubtotal,
+            name: customerName.trim() || undefined,
+            phone: customerPhone.trim() || undefined,
+            email: customerEmail.trim() || undefined,
+          }),
+        }
+      );
+      const v = (await res.json().catch(() => ({}))) as {
+        valid?: boolean;
+        reason?: string;
+        discountAmount?: number;
+      };
+      if (!res.ok || v.valid === false) {
+        setAppliedPromoCode('');
+        setManualPromoInput('');
+        setPromoFeedback(v.reason || `Promo code "${clean}" is not valid for this restaurant.`);
+        void loadOfferStatuses();
+        return;
+      }
+      setPromoFeedback(
+        cartSubtotal >= found.minOrder
+          ? `Offer ${clean} applied!`
+          : `Offer ${clean} saved — add ${vendor?.settings.currencySymbol || '₹'}${(found.minOrder - cartSubtotal).toFixed(0)} more to unlock.`
+      );
+    } catch {
+      setPromoFeedback(
+        cartSubtotal >= found.minOrder
+          ? `Offer ${clean} applied!`
+          : `Offer ${clean} saved — add ${vendor?.settings.currencySymbol || '₹'}${(found.minOrder - cartSubtotal).toFixed(0)} more to unlock.`
+      );
+    }
   };
 
   useEffect(() => {
@@ -684,6 +810,8 @@ export default function PublicQrMenuPage() {
       if (data.order) {
         setTrackedOrder(data.order);
       }
+      // Cancellation releases the offer slot — refresh badge counts.
+      void loadOfferStatuses();
       setCancelOpen(false);
     } catch {
       setCancelError('Network error. Please try again.');
@@ -699,6 +827,8 @@ export default function PublicQrMenuPage() {
       if (customerPhone.trim()) sessionStorage.setItem('tc_guest_phone', customerPhone.trim());
       if (customerEmail.trim()) sessionStorage.setItem('tc_guest_email', customerEmail.trim());
     }
+    // Redemption consumed — refresh badge counts without a page reload.
+    void loadOfferStatuses();
     setSearchParams({
       ...(orderType === 'dine_in' ? { table: selectedTableNumber, mode: 'dine_in' } : { mode: orderType }),
       order: order.id,
@@ -1008,9 +1138,9 @@ export default function PublicQrMenuPage() {
               className="w-10 h-10 rounded-xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 flex items-center justify-center relative cursor-pointer shadow-xs"
             >
               <Bell className="w-4 h-4 text-stone-800 dark:text-stone-200" />
-              {activeOffers.length > 0 && (
+              {usableOfferCount > 0 && (
                 <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--tc-primary)] text-white text-[9px] font-bold flex items-center justify-center">
-                  {activeOffers.length}
+                  {usableOfferCount}
                 </span>
               )}
             </button>
@@ -1133,8 +1263,9 @@ export default function PublicQrMenuPage() {
       </header>
 
       <main className="max-w-7xl w-full min-w-0 mx-auto px-3 sm:px-6 lg:px-8 pb-24 pt-3 sm:pt-5 space-y-5 sm:space-y-6">
-        {/* Search Input + Filter Button Row (Prominent Top Search matching Mobile Mockup) */}
-        <section className="flex items-center gap-2.5 min-w-0">
+        {/* Search Input + Filter Button Row — sticks below the mobile app bar
+            (h-14) while scrolling on phones; desktop stays in normal flow. */}
+        <section className="flex items-center gap-2.5 min-w-0 sticky top-14 z-20 -mx-3 px-3 pb-2 bg-[#FAF6F0]/95 dark:bg-[#121110]/95 backdrop-blur-md shadow-[0_6px_16px_-8px_rgba(0,0,0,0.15)] md:static md:z-auto md:mx-0 md:px-0 md:pb-0 md:bg-transparent md:backdrop-blur-none md:shadow-none">
           <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-3.5" />
             <input
@@ -1592,8 +1723,9 @@ export default function PublicQrMenuPage() {
           </section>
         )}
 
-        {/* Dietary Chips + Circular Category Photo Carousel (Matches BOTH Mockups!) */}
-        <section className="w-full min-w-0 space-y-4">
+        {/* Dietary Chips + Circular Category Photo Carousel — sticks as one
+            block directly beneath the sticky search row on mobile. */}
+        <section className="w-full min-w-0 space-y-4 sticky top-[108px] z-10 -mx-3 px-3 pt-2 pb-3 bg-[#FAF6F0]/95 dark:bg-[#121110]/95 backdrop-blur-md shadow-[0_6px_16px_-8px_rgba(0,0,0,0.15)] md:static md:z-auto md:mx-0 md:px-0 md:pt-0 md:pb-0 md:bg-transparent md:backdrop-blur-none md:shadow-none">
           {/* Dietary Filter Strip (Always visible on desktop, toggleable/always-reachable on mobile) */}
           <div
             className={`${
@@ -1687,11 +1819,13 @@ export default function PublicQrMenuPage() {
             <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-5">
               {filteredDishes.map((dish) => {
                 const qtyInCart = getDishQtyInCart(dish.id);
+                const combo = comboInfoFor(dish);
+                const orderable = isDishOrderable(dish);
                 return (
                   <article
                     key={dish.id}
                     className={`min-w-0 group rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] overflow-hidden flex flex-col justify-between shadow-xs hover:shadow-md transition-all ${
-                      !dish.available ? 'opacity-60' : ''
+                      !orderable ? 'opacity-60' : ''
                     }`}
                   >
                     <div>
@@ -1737,6 +1871,16 @@ export default function PublicQrMenuPage() {
                             )}
                           </div>
                         )}
+                        {combo && (
+                          <div className="pt-0.5 space-y-1">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900 text-[9px] font-bold uppercase tracking-wide">
+                              Combo
+                            </span>
+                            <p className="text-[10px] sm:text-[11px] text-stone-500 dark:text-stone-400 leading-snug line-clamp-2">
+                              {combo.parts.map((p) => `${p.qty}× ${p.name}`).join(' + ')}
+                            </p>
+                          </div>
+                        )}
                         {dish.review && (
                           <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 italic line-clamp-2 leading-relaxed">
                             &ldquo;{dish.review}&rdquo;
@@ -1754,10 +1898,20 @@ export default function PublicQrMenuPage() {
                     </div>
 
                     <div className="px-3 pb-3 pt-1 sm:px-4 sm:pb-4 flex items-center justify-between gap-2">
-                      <span className="font-display font-bold text-sm sm:text-lg text-stone-950 dark:text-white tabular-nums">
-                        {cur}
-                        {dish.price}
-                      </span>
+                      <div className="min-w-0">
+                        <span className="font-display font-bold text-sm sm:text-lg text-stone-950 dark:text-white tabular-nums">
+                          {cur}
+                          {dish.price}
+                        </span>
+                        {combo && combo.savings > 0 && (
+                          <p className="text-[10px] sm:text-[11px] text-stone-400 leading-none mt-0.5">
+                            <span className="line-through">{cur}{combo.original.toFixed(0)}</span>{' '}
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                              Save {cur}{combo.savings.toFixed(0)}
+                            </span>
+                          </p>
+                        )}
+                      </div>
 
                       {qtyInCart > 0 ? (
                         <div
@@ -1789,7 +1943,7 @@ export default function PublicQrMenuPage() {
                           {/* Mobile circular + button matching Burger King mockup */}
                           <button
                             type="button"
-                            disabled={!dish.available}
+                            disabled={!orderable}
                             onClick={() => addToCart(dish)}
                             aria-label={`Add ${dish.name} to cart`}
                             className="sm:hidden w-9 h-9 rounded-full text-white flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-50 active:scale-95 transition-transform"
@@ -1801,12 +1955,12 @@ export default function PublicQrMenuPage() {
                           {/* Desktop Add + pill button matching Desktop Menu mockup */}
                           <button
                             type="button"
-                            disabled={!dish.available}
+                            disabled={!orderable}
                             onClick={() => addToCart(dish)}
                             className="hidden sm:inline-flex items-center gap-1 min-h-[36px] px-4 py-1.5 rounded-xl text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 hover:brightness-105 transition-all whitespace-nowrap"
                             style={{ backgroundColor: primary }}
                           >
-                            <span>{dish.available ? 'Add +' : 'Sold Out'}</span>
+                            <span>{orderable ? 'Add +' : 'Sold Out'}</span>
                           </button>
                         </>
                       )}
@@ -1987,6 +2141,9 @@ export default function PublicQrMenuPage() {
                               <p className="text-xs font-bold truncate text-stone-950 dark:text-white">
                                 {item.dish.name}
                               </p>
+                              {item.dish.productType === 'combo' && (
+                                <ComboItemsList items={comboComponentsFor(item.dish)} className="mt-0.5" />
+                              )}
                               <p className="font-mono text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
                                 {cur}
                                 {(unit * item.qty).toFixed(0)}
@@ -2482,6 +2639,9 @@ export default function PublicQrMenuPage() {
                             <p className="font-display text-sm font-bold text-stone-950 dark:text-white truncate">
                               {item.dish.name}
                             </p>
+                            {item.dish.productType === 'combo' && (
+                              <ComboItemsList items={comboComponentsFor(item.dish)} className="mt-0.5" />
+                            )}
                             <p className="font-mono text-xs text-stone-600 dark:text-stone-400 tabular-nums mt-0.5">
                               {cur}
                               {(unit * item.qty).toFixed(0)}

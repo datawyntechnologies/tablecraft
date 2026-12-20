@@ -30,6 +30,8 @@ import {
   MenuItemModel,
   NotificationLogModel,
   NotificationTemplateModel,
+  OfferRedemptionModel,
+  OfferUsageCounterModel,
   OrderModel,
   PaymentIntentModel,
   PaymentModel,
@@ -117,6 +119,8 @@ export async function initStore(): Promise<void> {
       NotificationLogModel.init(),
       AuditLogModel.init(),
       RealtimeEventModel.init(),
+      OfferRedemptionModel.init(),
+      OfferUsageCounterModel.init(),
     ]);
   } catch (err) {
     mongoConnected = false;
@@ -1150,6 +1154,8 @@ export {
   MenuItemModel,
   NotificationLogModel,
   NotificationTemplateModel,
+  OfferRedemptionModel,
+  OfferUsageCounterModel,
   OrderModel,
   PaymentIntentModel,
   PaymentModel,

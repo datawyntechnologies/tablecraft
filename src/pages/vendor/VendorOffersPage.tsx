@@ -4,6 +4,7 @@ import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { OfferSettingsEditor } from '../../components/OfferSettingsEditor';
+import { OfferRedemptionPanel } from '../../components/OfferRedemptionPanel';
 import type { OfferPopupConfig, SpecialOffer, Vendor } from '../../shared/types';
 
 export default function VendorOffersPage() {
@@ -125,6 +126,16 @@ export default function VendorOffersPage() {
         />
         </fieldset>
       </form>
+
+      {can('offers', 'view') && (
+        <div className="mt-6">
+          <OfferRedemptionPanel
+            statsUrl="/api/vendor/offers/stats"
+            redemptionsUrl="/api/vendor/offers/redemptions"
+            currencySymbol={vendor.settings.currencySymbol}
+          />
+        </div>
+      )}
     </VendorLayout>
   );
 }

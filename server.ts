@@ -206,6 +206,14 @@ import {
 } from './server/saas-coupons.js';
 import type { CouponInput } from './server/saas-coupons.js';
 import {
+  buildOfferStatsForPlatform,
+  buildOfferStatsForVendor,
+  getPublicOfferStatuses,
+  listOfferRedemptions,
+  validateOfferForCustomer,
+  voidRedemptionsForOrder,
+} from './server/offer-redemptions.js';
+import {
   createSubscriptionPayment,
   getCollectedRevenue,
   getContractedMrr,
@@ -221,6 +229,7 @@ import type {
   BillingInterval,
   Bill,
   Campaign,
+  ComboComponent,
   DemoEnquiry,
   DemoEnquiryStatus,
   DietaryType,
@@ -316,6 +325,30 @@ function isSafeExternalUrl(url: string | undefined): boolean {
   }
 }
 
+function sanitizeOfferLimits(raw: {
+  perCustomerLimit?: unknown;
+  totalLimit?: unknown;
+  startsAt?: unknown;
+  expiresAt?: unknown;
+}): Pick<SpecialOffer, 'perCustomerLimit' | 'totalLimit' | 'startsAt' | 'expiresAt'> {
+  const out: Pick<SpecialOffer, 'perCustomerLimit' | 'totalLimit' | 'startsAt' | 'expiresAt'> = {};
+  const perCustomer = Number(raw.perCustomerLimit);
+  if (Number.isFinite(perCustomer) && perCustomer > 0) {
+    out.perCustomerLimit = Math.min(1000, Math.floor(perCustomer));
+  }
+  const total = Number(raw.totalLimit);
+  if (Number.isFinite(total) && total > 0) {
+    out.totalLimit = Math.min(1000000, Math.floor(total));
+  }
+  if (typeof raw.startsAt === 'string' && raw.startsAt.trim() && !Number.isNaN(Date.parse(raw.startsAt))) {
+    out.startsAt = new Date(raw.startsAt).toISOString();
+  }
+  if (typeof raw.expiresAt === 'string' && raw.expiresAt.trim() && !Number.isNaN(Date.parse(raw.expiresAt))) {
+    out.expiresAt = new Date(raw.expiresAt).toISOString();
+  }
+  return out;
+}
+
 function sanitizeSpecialOffers(raw: unknown): SpecialOffer[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -336,6 +369,7 @@ function sanitizeSpecialOffers(raw: unknown): SpecialOffer[] {
         imageUrl:
           typeof o.imageUrl === 'string' && isSafeImageUrl(o.imageUrl) ? o.imageUrl.trim() : '',
         active: o.active !== undefined ? Boolean(o.active) : true,
+        ...sanitizeOfferLimits(o),
       };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -360,6 +394,7 @@ function sanitizeOfferPopup(raw: unknown, fallback: OfferPopupConfig): OfferPopu
     imageUrl:
       typeof p.imageUrl === 'string' && isSafeImageUrl(p.imageUrl) ? p.imageUrl.trim() : fallback.imageUrl,
     delaySeconds: Math.max(3, Math.min(60, Number(p.delaySeconds ?? fallback.delaySeconds) || 10)),
+    ...sanitizeOfferLimits(p),
   };
 }
 
@@ -397,6 +432,49 @@ function planLimitGuard(limitKey: string, additional = 1) {
       next(err);
     }
   };
+}
+
+/**
+ * Validate + normalize combo component selections against the vendor's own
+ * single-product menu. Combos may only contain 'single' items (no nested
+ * combos) and must belong to the same vendor (tenant isolation).
+ */
+async function sanitizeComboComponents(
+  vendorId: string,
+  raw: unknown,
+  excludeItemId?: string
+): Promise<{ items: ComboComponent[] } | { error: string }> {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { error: 'A combo product needs at least one component item.' };
+  }
+  if (raw.length > 20) {
+    return { error: 'A combo can contain at most 20 items.' };
+  }
+  const menu = await listMenuItems(vendorId);
+  const byId = new Map(menu.filter((m) => m.id !== excludeItemId).map((m) => [m.id, m]));
+  const seen = new Set<string>();
+  const items: ComboComponent[] = [];
+  for (const entry of raw) {
+    const e = entry as Partial<ComboComponent>;
+    const menuItemId = typeof e.menuItemId === 'string' ? e.menuItemId.trim() : '';
+    const qty = Math.floor(Number(e.qty));
+    if (!menuItemId || !Number.isFinite(qty) || qty < 1 || qty > 20) {
+      return { error: 'Each combo item needs a valid product and quantity (1–20).' };
+    }
+    const component = byId.get(menuItemId);
+    if (!component) {
+      return { error: 'Combo items must be existing products from your own menu.' };
+    }
+    if ((component.productType || 'single') === 'combo') {
+      return { error: 'Combo products cannot contain other combo products.' };
+    }
+    if (seen.has(menuItemId)) {
+      return { error: 'Each product can only appear once in a combo — increase its quantity instead.' };
+    }
+    seen.add(menuItemId);
+    items.push({ menuItemId, qty });
+  }
+  return { items };
 }
 
 function buildPublicVendorProfile(v: Vendor): PublicVendorProfile {
@@ -860,6 +938,23 @@ function configureApp(app: express.Express): void {
 
     broadcastEvent({ type: 'platform:updated', payload: updated }, ['admin', 'public:platform']);
     res.json({ platformSettings: updated });
+  });
+
+  // Platform-level offer redemption stats + history (Super Admin only).
+  app.get('/api/admin/offers/stats', requireSuperAdmin, async (_req, res) => {
+    const stats = await buildOfferStatsForPlatform();
+    res.json({ stats });
+  });
+
+  app.get('/api/admin/offers/redemptions', requireSuperAdmin, async (req, res) => {
+    const offerKey = typeof req.query.offerKey === 'string' ? req.query.offerKey : undefined;
+    const scope =
+      req.query.scope === 'vendor' || req.query.scope === 'platform' || req.query.scope === 'popup'
+        ? (req.query.scope as 'vendor' | 'platform' | 'popup')
+        : undefined;
+    const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 300));
+    const redemptions = await listOfferRedemptions({ offerKey, scope, limit });
+    res.json({ redemptions });
   });
 
   app.get('/api/admin/vendors', requireSuperAdmin, async (_req, res) => {
@@ -1558,6 +1653,26 @@ function configureApp(app: express.Express): void {
     res.json({ vendor: updated });
   });
 
+  // Tenant-scoped offer redemption stats + history (vendor's own offers and
+  // redemptions at their restaurant, including platform offers used there).
+  app.get('/api/vendor/offers/stats', requireVendorPermission('offers', 'view', 'offers'), async (req: AuthedRequest, res) => {
+    const vendor = await getVendorById(req.authUser!.vendorId!);
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found' });
+      return;
+    }
+    const stats = await buildOfferStatsForVendor(vendor);
+    res.json({ stats });
+  });
+
+  app.get('/api/vendor/offers/redemptions', requireVendorPermission('offers', 'view', 'offers'), async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    const offerKey = typeof req.query.offerKey === 'string' ? req.query.offerKey : undefined;
+    const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 300));
+    const redemptions = await listOfferRedemptions({ vendorId, offerKey, limit });
+    res.json({ redemptions });
+  });
+
   // --- Separate Menu Category Management ---
   app.post('/api/vendor/categories', requireVendorPermission('categories', 'create', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
@@ -1700,7 +1815,17 @@ function configureApp(app: express.Express): void {
       rating: sanitizeDishRating(body.rating),
       review: sanitizeReviewText(body.review),
       badge: typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined,
+      productType: body.productType === 'combo' ? 'combo' : 'single',
+      comboItems: [],
     };
+    if (item.productType === 'combo') {
+      const comboRes = await sanitizeComboComponents(vendorId, body.comboItems);
+      if ('error' in comboRes) {
+        res.status(400).json({ error: comboRes.error });
+        return;
+      }
+      item.comboItems = comboRes.items;
+    }
     await addMenuItem(item);
     let vendor = (await getVendorById(vendorId))!;
     const existingCats = vendor.settings.menuCategories || [];
@@ -1737,6 +1862,31 @@ function configureApp(app: express.Express): void {
       res.status(400).json({ error: 'Invalid image URL.' });
       return;
     }
+    // Resolve combo state before mutating: a product can switch between
+    // single and combo; components are re-validated against the live menu.
+    const nextProductType =
+      body.productType !== undefined ? (body.productType === 'combo' ? 'combo' : 'single') : undefined;
+    const existing = await listMenuItems(vendorId).then((items) => items.find((i) => i.id === req.params.itemId));
+    if (!existing) {
+      res.status(404).json({ error: 'Menu item not found' });
+      return;
+    }
+    const effectiveType = nextProductType ?? existing.productType ?? 'single';
+    let nextComboItems = existing.comboItems || [];
+    if (nextProductType === 'single') {
+      nextComboItems = [];
+    } else if (effectiveType === 'combo' && body.comboItems !== undefined) {
+      const comboRes = await sanitizeComboComponents(vendorId, body.comboItems, req.params.itemId);
+      if ('error' in comboRes) {
+        res.status(400).json({ error: comboRes.error });
+        return;
+      }
+      nextComboItems = comboRes.items;
+    } else if (effectiveType === 'combo' && nextProductType === 'combo' && !nextComboItems.length) {
+      res.status(400).json({ error: 'A combo product needs at least one component item.' });
+      return;
+    }
+
     const updated = await updateMenuItem(vendorId, req.params.itemId, (m) => ({
       ...m,
       name: body.name?.trim() || m.name,
@@ -1759,6 +1909,8 @@ function configureApp(app: express.Express): void {
       rating: body.rating !== undefined ? sanitizeDishRating(body.rating) : m.rating,
       review: body.review !== undefined ? sanitizeReviewText(body.review) : m.review,
       badge: body.badge !== undefined ? (typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined) : m.badge,
+      productType: effectiveType,
+      comboItems: nextComboItems,
     }));
     if (!updated) {
       res.status(404).json({ error: 'Menu item not found' });
@@ -1872,6 +2024,11 @@ function configureApp(app: express.Express): void {
         updatedAt: new Date().toISOString(),
       }));
       if (!updated) return { updated: null, updatedTable: null };
+
+      // Release offer redemption slots consumed by this order.
+      if (status === 'cancelled') {
+        await voidRedemptionsForOrder(updated.id);
+      }
 
       // If cancelled or completed & paid, check if table can be freed
       let updatedTable: DiningTable | null = null;
@@ -2009,6 +2166,35 @@ function configureApp(app: express.Express): void {
         .filter((m): m is NonNullable<typeof m> => Boolean(m))
         .map((m) => ({ name: m.name, price: m.price }));
       const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
+
+      // Combo products snapshot their components at order time (same rule as
+      // public checkout) so KOT/bills stay accurate after menu edits.
+      let comboItems: OrderItem['comboItems'];
+      let comboOriginalTotal: number | undefined;
+      if ((dish.productType || 'single') === 'combo' && Array.isArray(dish.comboItems) && dish.comboItems.length) {
+        const snapshot: NonNullable<OrderItem['comboItems']> = [];
+        let perComboOriginal = 0;
+        let comboValid = true;
+        for (const comp of dish.comboItems) {
+          const component = menu.find((m) => m.id === comp.menuItemId);
+          if (!component || (component.productType || 'single') === 'combo' || component.available === false) {
+            comboValid = false;
+            break;
+          }
+          const compQtyRaw = Math.max(1, Math.min(99, Math.floor(Number(comp.qty) || 1)));
+          snapshot.push({
+            menuItemId: component.id,
+            name: component.name,
+            qty: compQtyRaw * qty,
+            unitPrice: component.price,
+          });
+          perComboOriginal += component.price * compQtyRaw;
+        }
+        if (!comboValid || snapshot.length === 0) continue;
+        comboItems = snapshot;
+        comboOriginalTotal = Number((perComboOriginal * qty).toFixed(2));
+      }
+
       resolvedItems.push({
         menuItemId: dish.id,
         name: dish.name,
@@ -2017,6 +2203,9 @@ function configureApp(app: express.Express): void {
         modifiers: mods,
         lineTotal: Number((unitWithMods * qty).toFixed(2)),
         notes: line.notes?.trim() || undefined,
+        isCombo: comboItems ? true : undefined,
+        comboItems,
+        comboOriginalTotal,
       });
     }
 
@@ -4537,6 +4726,53 @@ function configureApp(app: express.Express): void {
     res.json(getPublicPaymentCapabilities());
   });
 
+  // Per-offer usage status for the storefront bell badge — reflects which
+  // offers the current guest has already exhausted (per-customer limits).
+  app.get('/api/public/vendors/:slug/offer-statuses', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    const identity = {
+      customerName: typeof req.query.name === 'string' ? req.query.name : undefined,
+      customerPhone: typeof req.query.phone === 'string' ? req.query.phone : undefined,
+      customerEmail: typeof req.query.email === 'string' ? req.query.email : undefined,
+    };
+    const statuses = await getPublicOfferStatuses({ vendor, identity });
+    res.json({ statuses });
+  });
+
+  // Read-only promo validation for checkout previews. Never consumes a
+  // redemption — slots are only reserved when an order/payment is created.
+  app.post('/api/public/vendors/:slug/offers/validate', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    const body = req.body as {
+      code?: string;
+      subtotal?: number;
+      name?: string;
+      phone?: string;
+      email?: string;
+    };
+    const code = typeof body.code === 'string' ? body.code.trim().toUpperCase().slice(0, 40) : '';
+    const subtotal = Math.max(0, Number(body.subtotal) || 0);
+    if (!code) {
+      res.status(400).json({ error: 'Promo code is required.' });
+      return;
+    }
+    const result = await validateOfferForCustomer({
+      vendor,
+      code,
+      subtotal,
+      identity: { customerName: body.name, customerPhone: body.phone, customerEmail: body.email },
+    });
+    res.json(result);
+  });
+
   app.post('/api/public/vendors/:slug/payment-intent', async (req, res) => {
     const vendor = await getVendorBySlug(req.params.slug);
     if (!vendor) {
@@ -4563,7 +4799,10 @@ function configureApp(app: express.Express): void {
       const intent = await createGatewayIntent(vendor, draft);
       res.status(201).json(intent);
     } catch (err) {
-      res.status(502).json({ error: (err as Error).message || 'Could not initialize payment gateway.' });
+      const e = err as { status?: number; message?: string };
+      res
+        .status(typeof e?.status === 'number' ? e.status : 502)
+        .json({ error: e?.message || 'Could not initialize payment gateway.' });
     }
   });
 
@@ -4592,6 +4831,11 @@ function configureApp(app: express.Express): void {
       }
       res.status(201).json({ order: result.order, bill: result.bill });
     } catch (err) {
+      const e = err as { status?: number; name?: string; message?: string };
+      if (e?.name === 'OfferLimitError') {
+        res.status(400).json({ error: e.message || 'This offer could not be applied.' });
+        return;
+      }
       res.status(500).json({ error: (err as Error).message || 'Payment verification error.' });
     }
   });
@@ -4621,16 +4865,25 @@ function configureApp(app: express.Express): void {
       return;
     }
 
-    const { order, bill } = await finalizePublicOrder({
-      vendor,
-      draft,
-      paymentStatus: 'unpaid',
-      paymentGateway: 'cash',
-    });
+    try {
+      const { order, bill } = await finalizePublicOrder({
+        vendor,
+        draft,
+        paymentStatus: 'unpaid',
+        paymentGateway: 'cash',
+      });
 
-    void trackFeatureUsage(vendor.id, 'online_ordering', 'order_placed');
-    void trackFeatureUsage(vendor.id, 'order_management', 'order_placed');
-    res.status(201).json({ order, bill });
+      void trackFeatureUsage(vendor.id, 'online_ordering', 'order_placed');
+      void trackFeatureUsage(vendor.id, 'order_management', 'order_placed');
+      res.status(201).json({ order, bill });
+    } catch (err) {
+      const e = err as { status?: number; name?: string; message?: string };
+      if (e?.name === 'OfferLimitError') {
+        res.status(400).json({ error: e.message || 'This offer could not be applied.' });
+        return;
+      }
+      throw err;
+    }
   });
 
   // Customer review — only accepted against a completed order for this vendor.
@@ -4818,13 +5071,19 @@ function configureApp(app: express.Express): void {
     const details = sanitizeReviewText(body.details);
     const cancelReason = details ? `${reason} — ${details}` : reason;
 
-    const updated = await updateOrder(order.vendorId, order.id, (o) => ({
-      ...o,
-      status: 'cancelled',
-      cancelledBy: 'customer',
-      cancelReason,
-      updatedAt: new Date().toISOString(),
-    }));
+    const updated = await withTransaction(async () => {
+      const u = await updateOrder(order.vendorId, order.id, (o) => ({
+        ...o,
+        status: 'cancelled',
+        cancelledBy: 'customer',
+        cancelReason,
+        updatedAt: new Date().toISOString(),
+      }));
+      if (!u) return null;
+      // Release offer redemption slots consumed by this order.
+      await voidRedemptionsForOrder(u.id);
+      return u;
+    });
     if (!updated) {
       res.status(404).json({ error: 'Order not found' });
       return;

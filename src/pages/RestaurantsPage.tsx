@@ -38,11 +38,21 @@ export default function RestaurantsPage() {
   const [searchQuery, setSearchQuery] = useState(initialQuery);
   const [cuisineFilter, setCuisineFilter] = useState('All');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const focusSearch = () => {
+    const el =
+      typeof window !== 'undefined' && window.innerWidth < 768
+        ? mobileSearchInputRef.current
+        : searchInputRef.current;
+    el?.focus();
+  };
 
   useEffect(() => {
     if (shouldFocusSearch) {
-      setTimeout(() => searchInputRef.current?.focus(), 120);
+      setTimeout(focusSearch, 120);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shouldFocusSearch]);
 
   const cuisines = useMemo(() => {
@@ -102,7 +112,7 @@ export default function RestaurantsPage() {
         defaultDescription={`Browse restaurants on ${platform.companyName} for Dine-In QR ordering, Takeaway pickup, and Delivery.`}
       />
 
-      <PublicWebsiteNavbar onSearchClick={() => searchInputRef.current?.focus()} />
+      <PublicWebsiteNavbar onSearchClick={focusSearch} />
 
       <main className="flex-1 w-full min-w-0 pb-20 md:pb-12">
         {/* Compact Dark Atmospheric Header */}
@@ -202,25 +212,52 @@ export default function RestaurantsPage() {
             </div>
           )}
 
-          {/* Cuisine Filter Chips */}
-          <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1">
-            {cuisines.map((c) => {
-              const active = cuisineFilter === c;
-              return (
+          {/* Sticky search + cuisine filters on mobile — stays under the
+              h-14/h-16 site navbar while the restaurant grid scrolls.
+              Desktop keeps the hero search and static chips. */}
+          <div className="sticky top-14 sm:top-16 md:static z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 pt-1 pb-2 space-y-2.5 bg-[#FAF6F0]/95 backdrop-blur-md shadow-[0_6px_16px_-8px_rgba(0,0,0,0.15)] md:mx-0 md:px-0 md:bg-transparent md:backdrop-blur-none md:shadow-none md:pt-0 md:pb-0 md:space-y-0">
+            <div className="relative md:hidden">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-3" />
+              <input
+                ref={mobileSearchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search restaurants, cuisines, or dishes..."
+                className="w-full h-[42px] pl-10 pr-9 rounded-xl bg-white border border-stone-200/80 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tc-primary)] shadow-xs"
+              />
+              {searchQuery && (
                 <button
-                  key={c}
                   type="button"
-                  onClick={() => setCuisineFilter(c)}
-                  className={`px-3.5 py-2 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[var(--tc-primary)] text-white border-[var(--tc-primary)] shadow-xs'
-                      : 'bg-white text-stone-700 border-stone-200 hover:border-stone-300'
-                  }`}
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-2.5 p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
                 >
-                  {c}
+                  <X className="w-4 h-4" />
                 </button>
-              );
-            })}
+              )}
+            </div>
+
+            {/* Cuisine Filter Chips */}
+            <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1">
+              {cuisines.map((c) => {
+                const active = cuisineFilter === c;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setCuisineFilter(c)}
+                    className={`px-3.5 py-2 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--tc-primary)] text-white border-[var(--tc-primary)] shadow-xs'
+                        : 'bg-white text-stone-700 border-stone-200 hover:border-stone-300'
+                    }`}
+                  >
+                    {c}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {loading ? (

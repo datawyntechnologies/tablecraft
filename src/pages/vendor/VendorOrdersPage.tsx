@@ -7,6 +7,7 @@ import { ViewToggle } from '../../components/ViewToggle';
 import { Pagination } from '../../components/Pagination';
 import { useViewModePreference } from '../../hooks/useViewModePreference';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { ComboItemsList } from '../../components/ComboItemsList';
 import type { Order, OrderStatus, OrderType } from '../../shared/types';
 
 const NEXT_STATUS: Record<OrderStatus, { next: OrderStatus; label: string } | null> = {
@@ -350,6 +351,9 @@ export default function VendorOrdersPage() {
                                 <p className="text-xs text-slate-500 mt-0.5">
                                   + {item.modifiers.map((m) => m.name).join(', ')}
                                 </p>
+                              )}
+                              {item.isCombo && item.comboItems && item.comboItems.length > 0 && (
+                                <ComboItemsList items={item.comboItems} className="mt-1" />
                               )}
                               {item.notes && (
                                 <p className="text-xs text-amber-700 mt-0.5">Note: {item.notes}</p>

@@ -166,12 +166,15 @@ const MenuItemSchema = new Schema(
     rating: Number,
     review: str,
     badge: str,
+    productType: { type: String, enum: ['single', 'combo'], default: 'single' },
+    comboItems: { type: [Schema.Types.Mixed], default: [] }, // ComboComponent[] {menuItemId, qty}
     ord: { type: Number }, // preserves original array order for display
   },
   { timestamps: false, versionKey: false }
 );
 MenuItemSchema.index({ vendorId: 1, categoryId: 1, available: 1 });
 MenuItemSchema.index({ vendorId: 1, name: 1 });
+MenuItemSchema.index({ vendorId: 1, productType: 1 });
 export const MenuItemModel = model('MenuItem', MenuItemSchema, 'menuItems');
 
 // =========================================================================
@@ -186,6 +189,9 @@ const OrderItemSchema = new Schema(
     modifiers: { type: [Schema.Types.Mixed], default: [] },
     lineTotal: money,
     notes: str,
+    isCombo: { type: Boolean },
+    comboItems: { type: [Schema.Types.Mixed], default: undefined }, // OrderComboComponent[] snapshot
+    comboOriginalTotal: money,
   },
   { _id: false }
 );
@@ -732,6 +738,63 @@ FeatureUsageDailySchema.index({ featureKey: 1, date: 1 });
 FeatureUsageDailySchema.index({ vendorId: 1, date: 1 });
 FeatureUsageDailySchema.index({ date: 1 });
 export const FeatureUsageDailyModel = model('FeatureUsageDaily', FeatureUsageDailySchema, 'featureUsageDaily');
+
+// =========================================================================
+// OFFER / COUPON REDEMPTIONS (restaurant offers — per-customer usage limits)
+// =========================================================================
+// One doc per successful (or reserved) offer redemption. `identityKeys` are
+// SHA-256 hashes of normalized identifiers — raw phone/email are never
+// persisted here. `reservationKey` (payment intent id or order id) makes
+// payment retries and webhook replays idempotent.
+const OfferRedemptionSchema = new Schema(
+  {
+    _id: str,
+    offerKey: { type: String, required: true }, // `${scope}:${vendorId|'platform'}:${offerId}`
+    scope: { type: String, enum: ['vendor', 'platform', 'popup'], required: true },
+    vendorId: str,
+    offerId: { type: String, required: true },
+    code: { type: String, required: true },
+    orderId: str,
+    reservationKey: str,
+    customerId: str,
+    customerName: str,
+    identityKeys: { type: [String], default: [] },
+    discountAmount: money,
+    status: {
+      type: String,
+      enum: ['reserved', 'redeemed', 'voided', 'released'],
+      default: 'redeemed',
+      index: true,
+    },
+    redeemedAt: isoString,
+    createdAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+OfferRedemptionSchema.index({ offerKey: 1, status: 1, createdAt: -1 });
+OfferRedemptionSchema.index({ vendorId: 1, createdAt: -1 });
+OfferRedemptionSchema.index({ orderId: 1 }, { unique: true, sparse: true });
+OfferRedemptionSchema.index({ reservationKey: 1 }, { unique: true, sparse: true });
+OfferRedemptionSchema.index({ identityKeys: 1 });
+export const OfferRedemptionModel = model('OfferRedemption', OfferRedemptionSchema, 'offerRedemptions');
+
+// Atomic per-identity usage counters — the authoritative guard for
+// perCustomerLimit under concurrent checkouts (mirrors saasCouponCustomerUsage).
+// identityKey '*' is the global total-redemption counter for totalLimit.
+const OfferUsageCounterSchema = new Schema(
+  {
+    _id: str, // `${offerKey}|${identityKey}`
+    offerKey: { type: String, required: true },
+    identityKey: { type: String, required: true },
+    count: { type: Number, default: 0 },
+    createdAt: isoString,
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+OfferUsageCounterSchema.index({ offerKey: 1, identityKey: 1 }, { unique: true });
+OfferUsageCounterSchema.index({ offerKey: 1 });
+export const OfferUsageCounterModel = model('OfferUsageCounter', OfferUsageCounterSchema, 'offerUsageCounters');
 
 // =========================================================================
 // REALTIME EVENTS (temporary polling buffer — 15-minute TTL preserved)

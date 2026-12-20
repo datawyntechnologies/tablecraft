@@ -171,6 +171,13 @@ export interface SpecialOffer {
   accentColor?: string;
   imageUrl?: string;
   active: boolean;
+  /** Max successful redemptions per customer identity. Undefined = unlimited. */
+  perCustomerLimit?: number;
+  /** Max total successful redemptions across all customers. Undefined = unlimited. */
+  totalLimit?: number;
+  /** ISO-8601 validity window (optional). */
+  startsAt?: string;
+  expiresAt?: string;
 }
 
 export interface OfferPopupConfig {
@@ -185,6 +192,13 @@ export interface OfferPopupConfig {
   ctaLabel: string;
   imageUrl: string;
   delaySeconds: number;
+  /** Max successful redemptions per customer identity. Undefined = unlimited. */
+  perCustomerLimit?: number;
+  /** Max total successful redemptions across all customers. Undefined = unlimited. */
+  totalLimit?: number;
+  /** ISO-8601 validity window (optional). */
+  startsAt?: string;
+  expiresAt?: string;
 }
 
 export interface VendorEntitlements {
@@ -281,6 +295,12 @@ export interface MenuModifier {
   price: number;
 }
 
+/** A fixed component inside a combo product. */
+export interface ComboComponent {
+  menuItemId: string;
+  qty: number;
+}
+
 export type DietaryType = 'veg' | 'non_veg' | 'vegan' | 'gluten_free';
 
 export interface MenuItem {
@@ -299,12 +319,24 @@ export interface MenuItem {
   rating?: number;
   review?: string;
   badge?: string;
+  /** 'single' (default) or 'combo'. Combos sell as one item containing fixed components. */
+  productType?: 'single' | 'combo';
+  /** Component products for combo items (references other menu item ids). */
+  comboItems?: ComboComponent[];
 }
 
 export type OrderStatus = 'placed' | 'preparing' | 'ready' | 'completed' | 'cancelled';
 export type OrderSource = 'qr' | 'pos_walkin' | 'pos_table';
 export type OrderType = 'dine_in' | 'takeaway' | 'delivery';
 export type PaymentMode = 'cash' | 'upi' | 'card' | 'split';
+
+/** Snapshot of one combo component stored on an order/bill line. */
+export interface OrderComboComponent {
+  menuItemId: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+}
 
 export interface OrderItem {
   menuItemId: string;
@@ -314,6 +346,11 @@ export interface OrderItem {
   modifiers: { name: string; price: number }[];
   lineTotal: number;
   notes?: string;
+  isCombo?: boolean;
+  /** Immutable snapshot of combo contents at order time. */
+  comboItems?: OrderComboComponent[];
+  /** Sum of component prices at order time (line total across qty), for "you saved" display. */
+  comboOriginalTotal?: number;
 }
 
 export interface SplitPaymentDetails {
@@ -1210,4 +1247,78 @@ export interface EffectiveEntitlements {
   alertChannels: { whatsapp: boolean; email: boolean };
   limits: Record<string, number | 'unlimited'>; // 'unlimited' or absent = uncapped
   features: Record<string, { enabled: boolean; limit?: number | 'unlimited'; description?: string }>;
+}
+
+// =========================================================================
+// OFFER / COUPON REDEMPTIONS (restaurant offers — per-customer limits)
+// =========================================================================
+export type OfferScope = 'vendor' | 'platform' | 'popup';
+export type OfferRedemptionStatus = 'reserved' | 'redeemed' | 'voided' | 'released';
+
+export interface OfferRedemption {
+  id: string;
+  /** Stable offer key: `${scope}:${vendorId|'platform'}:${offerId}` */
+  offerKey: string;
+  scope: OfferScope;
+  vendorId?: string;
+  offerId: string;
+  code: string;
+  orderId?: string;
+  /** Reservation key (payment intent id or order id) for idempotent retries. */
+  reservationKey?: string;
+  customerId?: string;
+  customerName?: string;
+  /** Hashed identity keys (sha256) — raw phone/email are never stored here. */
+  identityKeys: string[];
+  discountAmount: number;
+  status: OfferRedemptionStatus;
+  redeemedAt?: string;
+  createdAt: string;
+}
+
+export interface OfferRedemptionStats {
+  offerKey: string;
+  offerId: string;
+  scope: OfferScope;
+  vendorId?: string;
+  code: string;
+  title?: string;
+  redeemed: number;
+  reserved: number;
+  totalLimit?: number;
+  remainingTotal?: number;
+  perCustomerLimit?: number;
+  startsAt?: string;
+  expiresAt?: string;
+  active: boolean;
+}
+
+export interface PublicOfferStatus {
+  code: string;
+  title?: string;
+  active: boolean;
+  expired: boolean;
+  notStarted: boolean;
+  perCustomerLimit?: number;
+  /** Redemptions counted for this visitor's identity (0 when anonymous/unknown). */
+  customerUsed: number;
+  customerRemaining?: number;
+  totalLimit?: number;
+  totalRemaining?: number;
+}
+
+export interface PublicOfferValidation {
+  valid: boolean;
+  reason?: string;
+  code?: string;
+  title?: string;
+  discountType?: 'percent' | 'flat';
+  discountValue?: number;
+  discountAmount?: number;
+  minOrder?: number;
+  perCustomerLimit?: number;
+  customerUsed?: number;
+  customerRemaining?: number;
+  totalLimit?: number;
+  totalRemaining?: number;
 }

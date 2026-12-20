@@ -3,12 +3,25 @@ import QRCode from 'qrcode';
 import type {
   Bill,
   Order,
+  OrderComboComponent,
   OrderItem,
   OrderType,
   PaymentIntentResponse,
   PublicPaymentCapabilities,
   Vendor,
 } from '../src/shared/types.js';
+import {
+  buildCustomerIdentity,
+  commitOfferRedemption,
+  findOfferByCode,
+  releaseOfferRedemption,
+  releaseStaleReservations,
+  reserveOfferRedemption,
+  resolveCheckoutOfferPool,
+  resolveCustomerId,
+  validateOfferForCustomer,
+  type CustomerIdentity,
+} from './offer-redemptions.js';
 import { dispatchVendorNotification } from './notifications.js';
 import { broadcastEvent } from './realtime.js';
 import { defaultOrderTypes, defaultPaymentMethods } from './seed.js';
@@ -27,7 +40,7 @@ import {
   upsertCustomerFromOrder,
   withTransaction,
 } from './store.js';
-import { PaymentIntentModel, PaymentModel } from './models.js';
+import { OfferRedemptionModel, PaymentIntentModel, PaymentModel } from './models.js';
 
 const GATEWAY_HMAC_SECRET =
   process.env.PAYMENT_GATEWAY_SECRET && process.env.PAYMENT_GATEWAY_SECRET.trim().length >= 16
@@ -35,6 +48,15 @@ const GATEWAY_HMAC_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const INTENT_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+/** Offer/coupon validation failure surfaced to the checkout UI as a 400. */
+export class OfferLimitError extends Error {
+  readonly status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'OfferLimitError';
+  }
+}
 
 export interface PublicOrderRequestBody {
   orderType?: OrderType;
@@ -62,6 +84,8 @@ export interface ComputedOrderDraft {
   subtotal: number;
   discountAmount: number;
   appliedPromoCode?: string;
+  /** Hashed customer identity captured at draft time for offer limit checks. */
+  offerIdentity?: CustomerIdentity;
   taxPercentage: number;
   taxAmount: number;
   total: number;
@@ -95,6 +119,8 @@ function pruneExpiredIntents(): void {
   PaymentIntentModel.deleteMany({
     expiresAt: { $lt: new Date(Date.now() - 3600_000) },
   }).catch(() => {});
+  // Release offer redemption slots held by dead payment sessions.
+  void releaseStaleReservations().catch(() => {});
 }
 
 function resolveCurrencyCode(symbol: string): string {
@@ -233,6 +259,36 @@ export async function computeVendorOrderDraft(
       .filter((m): m is NonNullable<typeof m> => Boolean(m))
       .map((m) => ({ name: m.name, price: m.price }));
     const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
+
+    // Combo products snapshot their components at order time so later menu
+    // edits never rewrite order history. Component prices come from the
+    // server-side menu — never from the client.
+    let comboItems: OrderComboComponent[] | undefined;
+    let comboOriginalTotal: number | undefined;
+    if ((dish.productType || 'single') === 'combo' && Array.isArray(dish.comboItems) && dish.comboItems.length) {
+      const snapshot: OrderComboComponent[] = [];
+      let perComboOriginal = 0;
+      let comboValid = true;
+      for (const comp of dish.comboItems) {
+        const component = menuMap.get(comp.menuItemId);
+        if (!component || (component.productType || 'single') === 'combo' || component.available === false) {
+          comboValid = false;
+          break;
+        }
+        const compQtyRaw = Math.max(1, Math.min(99, Math.floor(Number(comp.qty) || 1)));
+        snapshot.push({
+          menuItemId: component.id,
+          name: component.name,
+          qty: compQtyRaw * qty,
+          unitPrice: component.price,
+        });
+        perComboOriginal += component.price * compQtyRaw;
+      }
+      if (!comboValid || snapshot.length === 0) continue;
+      comboItems = snapshot;
+      comboOriginalTotal = Number((perComboOriginal * qty).toFixed(2));
+    }
+
     resolvedItems.push({
       menuItemId: dish.id,
       name: dish.name,
@@ -241,6 +297,9 @@ export async function computeVendorOrderDraft(
       modifiers: mods,
       lineTotal: Number((unitWithMods * qty).toFixed(2)),
       notes: line.notes?.trim() || undefined,
+      isCombo: comboItems ? true : undefined,
+      comboItems,
+      comboOriginalTotal,
     });
   }
 
@@ -256,36 +315,33 @@ export async function computeVendorOrderDraft(
   const subtotal = Number(resolvedItems.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
   let discountAmount = 0;
   let appliedPromoCode: string | undefined;
+  let offerIdentity: CustomerIdentity | undefined;
   const requestedCode = body.promoCode?.trim().toUpperCase();
   if (requestedCode) {
-    const offerPool: {
-      code: string;
-      discountType: 'percent' | 'flat';
-      discountValue: number;
-      minOrder: number;
-      active: boolean;
-    }[] = [
-      ...(vendor.settings.specialOffers || []),
-      ...(vendor.settings.offerPopup?.enabled
-        ? [
-            {
-              code: vendor.settings.offerPopup.code,
-              discountType: vendor.settings.offerPopup.discountType,
-              discountValue: vendor.settings.offerPopup.discountValue,
-              minOrder: vendor.settings.offerPopup.minOrder,
-              active: true,
-            },
-          ]
-        : []),
-    ];
-    const matched = offerPool.find((o) => o.active && o.code.toUpperCase() === requestedCode);
-    if (matched && subtotal >= matched.minOrder) {
-      discountAmount =
-        matched.discountType === 'percent'
-          ? Number(((subtotal * matched.discountValue) / 100).toFixed(2))
-          : Math.min(subtotal, matched.discountValue);
-      appliedPromoCode = matched.code.toUpperCase();
+    // Offers now include vendor offers, vendor popup, platform offers and the
+    // platform popup — resolved server-side so the client cannot inject codes.
+    const identityInput = {
+      customerName: body.customerName,
+      customerPhone: body.customerPhone,
+      customerEmail: body.customerEmail,
+    };
+    const customerId = await resolveCustomerId(vendor.id, identityInput);
+    const check = await validateOfferForCustomer({
+      vendor,
+      code: requestedCode,
+      subtotal,
+      identity: { ...identityInput, customerId },
+    });
+    if (check.valid) {
+      discountAmount = check.discountAmount || 0;
+      appliedPromoCode = check.code;
+      offerIdentity = buildCustomerIdentity({ ...identityInput, customerId });
+    } else if (check.reason && check.reason !== 'This promo code is not valid for this restaurant.') {
+      // The code matches a real offer but failed validation (expired, inactive,
+      // minimum order, per-customer or total redemption limit reached).
+      return { error: check.reason, status: 400 };
     }
+    // Unknown codes are ignored silently, preserving previous checkout UX.
   }
 
   const taxableSubtotal = Math.max(0, subtotal - discountAmount);
@@ -319,6 +375,7 @@ export async function computeVendorOrderDraft(
       subtotal,
       discountAmount,
       appliedPromoCode,
+      offerIdentity,
       taxPercentage,
       taxAmount,
       total,
@@ -454,7 +511,44 @@ export async function createGatewayIntent(
 
   const clientToken = signIntentToken(intentId, vendor.id, amountMinor);
 
-  await PaymentIntentModel.insertMany([stripUndefined({
+  // Reserve the offer redemption slot BEFORE persisting the intent so
+  // concurrent checkouts cannot exceed per-customer or total limits. The
+  // reservation is released automatically if the intent insert fails, the
+  // payment expires, or verification never completes.
+  if (draft.appliedPromoCode) {
+    const pool = await resolveCheckoutOfferPool(vendor);
+    const offer = findOfferByCode(pool, draft.appliedPromoCode);
+    if (!offer) {
+      throw new OfferLimitError('This offer is no longer available. Please remove the promo code and try again.');
+    }
+    const identity =
+      draft.offerIdentity ||
+      buildCustomerIdentity({
+        customerName: draft.customerName,
+        customerPhone: draft.customerPhone,
+        customerEmail: draft.customerEmail,
+        customerId: await resolveCustomerId(vendor.id, {
+          customerName: draft.customerName,
+          customerPhone: draft.customerPhone,
+          customerEmail: draft.customerEmail,
+        }),
+      });
+    const reservation = await reserveOfferRedemption({
+      offer,
+      vendor,
+      subtotal: draft.subtotal,
+      discountAmount: draft.discountAmount,
+      identity,
+      reservationKey: intentId,
+      status: 'reserved',
+    });
+    if (!reservation.ok) {
+      throw new OfferLimitError(reservation.reason);
+    }
+  }
+
+  try {
+    await PaymentIntentModel.insertMany([stripUndefined({
     _id: intentId,
     vendorId: vendor.id,
     vendorSlug: vendor.slug,
@@ -466,10 +560,14 @@ export async function createGatewayIntent(
     razorpayOrderId,
     stripePaymentIntentId,
     upiId,
-    status: 'pending',
-    createdAt: new Date(now),
-    expiresAt: new Date(expiresAt),
-  })]);
+      status: 'pending',
+      createdAt: new Date(now),
+      expiresAt: new Date(expiresAt),
+    })]);
+  } catch (err) {
+    await releaseOfferRedemption(intentId).catch(() => {});
+    throw err;
+  }
 
   return {
     intentId,
@@ -529,6 +627,8 @@ export async function verifyAndFinalizeGatewayPayment(
   }
   if (intent.expiresAt.getTime() < Date.now()) {
     await PaymentIntentModel.deleteOne({ _id: intent._id }).catch(() => {});
+    // Free any offer redemption reserved for this session.
+    await releaseOfferRedemption(intent._id).catch(() => {});
     return { error: 'Payment session expired. Please initiate a fresh payment.', status: 410 };
   }
   if (intent.status === 'consumed') {
@@ -668,6 +768,12 @@ export async function verifyAndFinalizeGatewayPayment(
     return { order: finalized.order, bill: finalized.bill };
   } catch (err) {
     await revertIntent();
+    // If order finalization failed, release the offer reservation so the
+    // customer does not permanently lose their redemption slot. A successful
+    // retry will re-commit the same reservation (idempotent by intent id).
+    // Any 'reserved' offer redemption stays reserved: the intent reverts to
+    // 'pending' and the same reservationKey (intent id) makes a verification
+    // retry idempotent. Expired intents release the reservation explicitly.
     throw err;
   }
 }
@@ -799,6 +905,48 @@ export async function finalizePublicOrder(params: {
     }
 
     const customer = await upsertCustomerFromOrder(order);
+
+    // ---- Offer redemption ----
+    // Gateway checkouts reserved a slot at intent creation (reservationKey =
+    // intentId); commit it to this order idempotently. Cash orders reserve and
+    // redeem atomically here. Payment retries/webhooks cannot double-count
+    // because reservationKey is unique.
+    if (draft.appliedPromoCode) {
+      if (intentId) {
+        await commitOfferRedemption({ reservationKey: intentId, orderId: order.id });
+      } else {
+        const pool = await resolveCheckoutOfferPool(vendor);
+        const offer = findOfferByCode(pool, draft.appliedPromoCode);
+        if (!offer) {
+          throw new OfferLimitError('This offer is no longer available. Please remove the promo code and try again.');
+        }
+        const identity =
+          draft.offerIdentity ||
+          buildCustomerIdentity({
+            customerName: draft.customerName,
+            customerPhone: draft.customerPhone,
+            customerEmail: draft.customerEmail,
+            customerId: await resolveCustomerId(vendor.id, {
+              customerName: draft.customerName,
+              customerPhone: draft.customerPhone,
+              customerEmail: draft.customerEmail,
+            }),
+          });
+        const reservation = await reserveOfferRedemption({
+          offer,
+          vendor,
+          subtotal: draft.subtotal,
+          discountAmount: draft.discountAmount,
+          identity,
+          reservationKey: order.id,
+          orderId: order.id,
+          status: 'redeemed',
+        });
+        if (!reservation.ok) {
+          throw new OfferLimitError(reservation.reason);
+        }
+      }
+    }
 
     // Mark the payment intent consumed atomically with the order writes.
     if (intentId) {

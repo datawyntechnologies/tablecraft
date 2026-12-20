@@ -80,6 +80,172 @@ async function readAndOptimizeImage(file: File): Promise<string> {
   });
 }
 
+interface UsageLimitValues {
+  perCustomerLimit?: number;
+  totalLimit?: number;
+  startsAt?: string;
+  expiresAt?: string;
+}
+
+function isoToLocalInput(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localInputToIso(value: string): string | undefined {
+  if (!value) return undefined;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+const PER_CUSTOMER_PRESETS = [1, 2, 3, 5];
+
+/**
+ * "Customer Usage Limits" panel shared by special offers and the promo popup.
+ * perCustomerLimit/totalLimit are optional — undefined means unlimited.
+ */
+function UsageLimitFields({
+  value,
+  onChange,
+}: {
+  value: UsageLimitValues;
+  onChange: (next: UsageLimitValues) => void;
+}) {
+  const perCustomerMode =
+    value.perCustomerLimit === undefined
+      ? 'unlimited'
+      : PER_CUSTOMER_PRESETS.includes(value.perCustomerLimit)
+        ? String(value.perCustomerLimit)
+        : 'custom';
+  const totalMode = value.totalLimit === undefined ? 'unlimited' : 'custom';
+
+  const setPerCustomer = (mode: string) => {
+    if (mode === 'unlimited') {
+      const { perCustomerLimit: _omit, ...rest } = value;
+      onChange(rest);
+    } else if (mode === 'custom') {
+      onChange({ ...value, perCustomerLimit: value.perCustomerLimit ?? 10 });
+    } else {
+      onChange({ ...value, perCustomerLimit: Number(mode) });
+    }
+  };
+
+  const setTotal = (mode: string) => {
+    if (mode === 'unlimited') {
+      const { totalLimit: _omit, ...rest } = value;
+      onChange(rest);
+    } else {
+      onChange({ ...value, totalLimit: value.totalLimit ?? 100 });
+    }
+  };
+
+  const inputCls =
+    'w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono';
+  const labelCls = 'block text-[11px] font-medium text-slate-600 mb-1';
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white/70 p-3.5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-slate-800">Customer Usage Limits</p>
+        <p className="text-[10px] text-slate-400">Optional — enforced at checkout</p>
+      </div>
+
+      <div className="grid sm:grid-cols-3 gap-3">
+        <div>
+          <label className={labelCls}>Max redemptions per customer</label>
+          <select
+            value={perCustomerMode}
+            onChange={(e) => setPerCustomer(e.target.value)}
+            className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+          >
+            <option value="unlimited">Unlimited</option>
+            <option value="1">1 time</option>
+            <option value="2">2 times</option>
+            <option value="3">3 times</option>
+            <option value="5">5 times</option>
+            <option value="custom">Custom limit</option>
+          </select>
+          <p className="text-[10px] text-slate-400 mt-1">Same verified phone/email counts as one customer.</p>
+        </div>
+
+        {perCustomerMode === 'custom' && (
+          <div>
+            <label className={labelCls}>Custom per-customer limit</label>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              value={value.perCustomerLimit ?? ''}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  perCustomerLimit: Math.max(1, Math.min(1000, Math.floor(Number(e.target.value) || 1))),
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        )}
+
+        <div>
+          <label className={labelCls}>Total redemption limit</label>
+          <select
+            value={totalMode}
+            onChange={(e) => setTotal(e.target.value)}
+            className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+          >
+            <option value="unlimited">Unlimited</option>
+            <option value="custom">Custom total limit</option>
+          </select>
+        </div>
+
+        {totalMode === 'custom' && (
+          <div>
+            <label className={labelCls}>Total redemptions allowed</label>
+            <input
+              type="number"
+              min={1}
+              max={1000000}
+              value={value.totalLimit ?? ''}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  totalLimit: Math.max(1, Math.min(1000000, Math.floor(Number(e.target.value) || 1))),
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="grid sm:grid-cols-2 gap-3">
+        <div>
+          <label className={labelCls}>Offer start date (optional)</label>
+          <input
+            type="datetime-local"
+            value={isoToLocalInput(value.startsAt)}
+            onChange={(e) => onChange({ ...value, startsAt: localInputToIso(e.target.value) })}
+            className={inputCls}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>Offer expiry date (optional)</label>
+          <input
+            type="datetime-local"
+            value={isoToLocalInput(value.expiresAt)}
+            onChange={(e) => onChange({ ...value, expiresAt: localInputToIso(e.target.value) })}
+            className={inputCls}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface OfferSettingsEditorProps {
   offers: SpecialOffer[];
   popup: OfferPopupConfig;
@@ -440,6 +606,11 @@ export function OfferSettingsEditor({
                       </div>
                     </div>
                   </div>
+
+                  <UsageLimitFields
+                    value={offer}
+                    onChange={(next) => updateOffer(offer.id, next)}
+                  />
                 </div>
               ))}
             </div>
@@ -702,6 +873,10 @@ export function OfferSettingsEditor({
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <UsageLimitFields value={popup} onChange={(next) => onChangePopup({ ...popup, ...next })} />
             </div>
           </div>
         </section>

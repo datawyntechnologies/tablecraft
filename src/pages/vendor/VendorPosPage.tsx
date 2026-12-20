@@ -15,6 +15,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { DishVisual } from '../../components/BrandMark';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { ComboItemsList } from '../../components/ComboItemsList';
 import { Modal } from '../../components/Modal';
 import type { Bill, DiningTable, MenuItem, Order, OrderType, PaymentMode } from '../../shared/types';
 
@@ -1066,14 +1067,22 @@ export default function VendorPosPage() {
 
               <div className="border-y border-dashed border-slate-300 py-3 space-y-1.5">
                 {activeReceipt.items.map((item, idx) => (
-                  <div key={idx} className="flex justify-between gap-2">
-                    <span>
-                      {item.qty}× {item.name}
-                    </span>
-                    <span className="tabular-nums">
-                      {vendor.settings.currencySymbol}
-                      {item.lineTotal.toFixed(2)}
-                    </span>
+                  <div key={idx}>
+                    <div className="flex justify-between gap-2">
+                      <span>
+                        {item.qty}× {item.name}
+                        {item.isCombo ? ' (Combo)' : ''}
+                      </span>
+                      <span className="tabular-nums">
+                        {vendor.settings.currencySymbol}
+                        {item.lineTotal.toFixed(2)}
+                      </span>
+                    </div>
+                    {item.isCombo && item.comboItems && item.comboItems.length > 0 && (
+                      <div className="pl-4">
+                        <ComboItemsList items={item.comboItems} />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

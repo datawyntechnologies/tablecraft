@@ -4,6 +4,7 @@ import AdminLayout from './AdminLayout';
 import { useAuth } from '../context/AuthContext';
 import { usePlatform } from '../context/PlatformContext';
 import { OfferSettingsEditor } from '../components/OfferSettingsEditor';
+import { OfferRedemptionPanel } from '../components/OfferRedemptionPanel';
 import type { OfferPopupConfig, PlatformSettings, SpecialOffer } from '../shared/types';
 
 export default function AdminOffersPage() {
@@ -109,6 +110,15 @@ export default function AdminOffersPage() {
           onChangePopup={setOfferPopup}
         />
       </form>
+
+      <div className="mt-6">
+        <OfferRedemptionPanel
+          statsUrl="/api/admin/offers/stats"
+          redemptionsUrl="/api/admin/offers/redemptions"
+          currencySymbol="₹"
+          showVendor
+        />
+      </div>
     </AdminLayout>
   );
 }
