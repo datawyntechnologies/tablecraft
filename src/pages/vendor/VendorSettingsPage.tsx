@@ -6,6 +6,7 @@ import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { BrandMark } from '../../components/BrandMark';
+import LoginBrandingEditor from '../../components/LoginBrandingEditor';
 import type {
   PaymentGatewayProvider,
   PublicPaymentCapabilities,
@@ -838,6 +839,22 @@ export default function VendorSettingsPage() {
           </Link>
         </section>
       </form>
+
+      {canEditSettings && (
+        <div className="mt-8 max-w-6xl">
+          <div className="mb-4">
+            <h2 className="font-display text-lg font-bold text-slate-950">7. Login Page Branding</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Customize your restaurant&apos;s own sign-in page at{' '}
+              <Link to={`/login?vendor=${vendor.slug}`} target="_blank" className="underline">
+                /login?vendor={vendor.slug}
+              </Link>
+              . Empty fields inherit the platform default branding. This never affects other vendors.
+            </p>
+          </div>
+          <LoginBrandingEditor endpoint="/api/vendor/login-branding" vendorSlug={vendor.slug} />
+        </div>
+      )}
     </VendorLayout>
   );
 }

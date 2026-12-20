@@ -209,6 +209,60 @@ export interface VendorEntitlements {
   sidebarModules: Record<SidebarModuleKey, boolean>;
 }
 
+// =========================================================================
+// LOGIN PAGE BRANDING
+// =========================================================================
+// Display-only configuration for the unified login page. Stored per-scope:
+// platform-wide on PlatformSettings.loginBranding and per-tenant on
+// VendorSettings.loginBranding. Never contains credentials or internal data.
+export interface LoginBrandingLeftSection {
+  heading?: string;
+  highlightedText?: string;
+  tagline?: string;
+  description?: string;
+  backgroundImageUrl?: string;
+  overlayOpacity?: number;
+  decorativeImageUrl?: string;
+}
+
+export interface LoginBrandingLoginCard {
+  logoUrl?: string;
+  heading?: string;
+  description?: string;
+  buttonLabel?: string;
+  securityMessage?: string;
+}
+
+export interface LoginBrandingContent {
+  logoUrl?: string;
+  brandName?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  buttonColor?: string;
+  backgroundColor?: string;
+  leftSection?: LoginBrandingLeftSection;
+  loginCard?: LoginBrandingLoginCard;
+}
+
+export interface LoginBranding extends LoginBrandingContent {
+  publishedAt?: string;
+}
+
+export type LoginBrandingSource = 'vendor' | 'platform' | 'default';
+
+export interface PublicLoginBrandingResponse {
+  branding: LoginBranding;
+  source: LoginBrandingSource;
+  vendorSlug?: string;
+}
+
+export interface LoginBrandingSettingsResponse {
+  published: LoginBranding | null;
+  draft: LoginBrandingContent | null;
+  effective: LoginBranding;
+  updatedAt?: string;
+}
+
 export interface VendorSettings {
   restaurantName: string;
   logoUrl: string;
@@ -233,6 +287,7 @@ export interface VendorSettings {
   menuCategories?: string[];
   specialOffers?: SpecialOffer[];
   offerPopup?: OfferPopupConfig;
+  loginBranding?: LoginBranding;
 }
 
 export interface Vendor {
@@ -505,6 +560,7 @@ export interface PlatformSettings {
   seo?: SeoConfig;
   specialOffers?: SpecialOffer[];
   offerPopup?: OfferPopupConfig;
+  loginBranding?: LoginBranding;
   saas?: SaasSettings;
   updatedAt: string;
 }

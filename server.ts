@@ -49,6 +49,7 @@ import {
   addVendorUser,
   deleteBill,
   deleteCustomer,
+  deleteLoginBrandingDraft,
   deleteMenuItem,
   deleteOrder,
   deleteReview,
@@ -64,6 +65,7 @@ import {
   ambientSession,
   formatBillNumber,
   formatOrderNumber,
+  getLoginBrandingDraft,
   getOrderById,
   getOrderByIdGlobal,
   getPlatformAnalytics,
@@ -100,6 +102,7 @@ import {
   permissionsWithinScope,
   sanitizeVendor,
   sanitizeVendorUser,
+  saveLoginBrandingDraft,
   setPublicCache,
   setPublicPlatformJsonCache,
   setPublicVendorsListJsonCache,
@@ -169,6 +172,8 @@ import {
 } from './server/saas.js';
 import { getSaasJobStatus, runSaasScheduledJobs } from './server/saas-jobs.js';
 import { getUsageSummary, getVendorUsageDetail, trackFeatureUsage } from './server/usage.js';
+import { hasOwnBranding, sanitizeLoginBrandingContent } from './server/login-branding.js';
+import { isSafeHexColor, isSafeImageUrl } from './server/validators.js';
 import {
   dismissVendorRecommendation,
   evaluateAllUpgradeSuggestions,
@@ -189,6 +194,11 @@ import {
   updateQuotation,
 } from './server/saas-quotations.js';
 import type { QuotationInput } from './src/shared/types.js';
+import {
+  defaultLoginBranding,
+  mergeLoginBranding,
+  resolveLoginBranding,
+} from './src/shared/login-branding.js';
 import {
   computeCouponDiscount,
   couponStats,
@@ -236,6 +246,9 @@ import type {
   DiningTable,
   FeatureDefinition,
   LeadSource,
+  LoginBranding,
+  LoginBrandingContent,
+  LoginBrandingSettingsResponse,
   MenuItem,
   NotificationTemplate,
   Order,
@@ -247,6 +260,7 @@ import type {
   PaymentMode,
   PermissionModuleKey,
   PlatformSettings,
+  PublicLoginBrandingResponse,
   PublicVendorProfile,
   Review,
   ReviewStatus,
@@ -264,20 +278,6 @@ import type {
 } from './src/shared/types.js';
 
 const PORT = Number(process.env.PORT) || 3000;
-
-function isSafeImageUrl(url: string | undefined): boolean {
-  if (!url) return true;
-  const trimmed = url.trim();
-  if (trimmed === '') return true;
-  if (trimmed.startsWith('/')) return true;
-  if (trimmed.startsWith('data:image/')) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
 
 function sanitizeDietaryTags(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -306,11 +306,6 @@ function sanitizeReviewText(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const v = raw.trim().slice(0, 500);
   return v || undefined;
-}
-
-function isSafeHexColor(value: string | undefined): boolean {
-  if (value === undefined) return true;
-  return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value.trim());
 }
 
 function isSafeExternalUrl(url: string | undefined): boolean {
@@ -938,6 +933,80 @@ function configureApp(app: express.Express): void {
 
     broadcastEvent({ type: 'platform:updated', payload: updated }, ['admin', 'public:platform']);
     res.json({ platformSettings: updated });
+  });
+
+  // =========================================================================
+  // LOGIN PAGE BRANDING — SUPER ADMIN (platform scope)
+  // Published config lives on platformSettings.loginBranding; unpublished work
+  // lives in the dedicated loginbrandingdrafts collection (never public).
+  // =========================================================================
+  async function buildLoginBrandingResponse(
+    published: LoginBranding | null | undefined,
+    scope: 'platform' | `vendor:${string}`,
+    platformBranding?: LoginBrandingContent | null
+  ): Promise<LoginBrandingSettingsResponse> {
+    const draftDoc = await getLoginBrandingDraft(scope);
+    const draft = (draftDoc?.draft as LoginBrandingContent | undefined) || null;
+    const effective = mergeLoginBranding(
+      defaultLoginBranding(),
+      platformBranding || null,
+      published || null,
+      draft
+    );
+    return { published: published || null, draft, effective };
+  }
+
+  app.get('/api/admin/login-branding', requireSuperAdmin, async (_req, res) => {
+    const s = await getPlatformSettings();
+    res.json(await buildLoginBrandingResponse(s.loginBranding, 'platform'));
+  });
+
+  app.put('/api/admin/login-branding', requireSuperAdmin, async (req, res) => {
+    const body = req.body as { branding?: unknown; publish?: boolean };
+    const content = sanitizeLoginBrandingContent(body?.branding);
+    if (body?.publish) {
+      const updated = await updatePlatformSettings({
+        loginBranding: hasOwnBranding(content)
+          ? { ...content, publishedAt: new Date().toISOString() }
+          : undefined,
+      });
+      await deleteLoginBrandingDraft('platform');
+      broadcastEvent({ type: 'platform:updated', payload: updated }, ['admin', 'public:platform']);
+      res.json(await buildLoginBrandingResponse(updated.loginBranding, 'platform'));
+      return;
+    }
+    await saveLoginBrandingDraft('platform', 'platform', undefined, content);
+    res.json(await buildLoginBrandingResponse((await getPlatformSettings()).loginBranding, 'platform'));
+  });
+
+  app.post('/api/admin/login-branding/publish', requireSuperAdmin, async (req, res) => {
+    const body = req.body as { branding?: unknown } | undefined;
+    let content: LoginBrandingContent | null = null;
+    if (body && body.branding !== undefined) {
+      content = sanitizeLoginBrandingContent(body.branding);
+    } else {
+      const draftDoc = await getLoginBrandingDraft('platform');
+      if (draftDoc?.draft) content = draftDoc.draft as LoginBrandingContent;
+    }
+    if (!content) {
+      res.status(400).json({ error: 'No login branding draft to publish.' });
+      return;
+    }
+    const updated = await updatePlatformSettings({
+      loginBranding: hasOwnBranding(content)
+        ? { ...content, publishedAt: new Date().toISOString() }
+        : undefined,
+    });
+    await deleteLoginBrandingDraft('platform');
+    broadcastEvent({ type: 'platform:updated', payload: updated }, ['admin', 'public:platform']);
+    res.json(await buildLoginBrandingResponse(updated.loginBranding, 'platform'));
+  });
+
+  app.post('/api/admin/login-branding/restore', requireSuperAdmin, async (_req, res) => {
+    const updated = await updatePlatformSettings({ loginBranding: undefined });
+    await deleteLoginBrandingDraft('platform');
+    broadcastEvent({ type: 'platform:updated', payload: updated }, ['admin', 'public:platform']);
+    res.json(await buildLoginBrandingResponse(null, 'platform'));
   });
 
   // Platform-level offer redemption stats + history (Super Admin only).
@@ -1604,6 +1673,187 @@ function configureApp(app: express.Express): void {
     );
     res.json({ vendor: updated });
   });
+
+  // =========================================================================
+  // LOGIN PAGE BRANDING — VENDOR (tenant scope)
+  // Each vendor customizes ONLY their own tenant login branding. Published
+  // config lives on vendor.settings.loginBranding; drafts live in the
+  // dedicated loginbrandingdrafts collection keyed by `vendor:<vendorId>`.
+  // =========================================================================
+  const vendorLoginScope = (vendorId: string) => `vendor:${vendorId}` as const;
+
+  async function publishVendorLoginBranding(
+    vendorId: string,
+    content: LoginBrandingContent
+  ): Promise<Vendor | null> {
+    const updated = await updateVendor(vendorId, (v) => {
+      const settings = { ...v.settings };
+      if (hasOwnBranding(content)) {
+        settings.loginBranding = { ...content, publishedAt: new Date().toISOString() };
+      } else {
+        delete settings.loginBranding;
+      }
+      return { ...v, settings, updatedAt: new Date().toISOString() };
+    });
+    if (updated) {
+      await deleteLoginBrandingDraft(vendorLoginScope(vendorId));
+      broadcastEvent(
+        { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+        ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
+      );
+    }
+    return updated;
+  }
+
+  app.get(
+    '/api/vendor/login-branding',
+    requireVendorPermission('settings', 'view', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const vendorId = req.authUser!.vendorId!;
+      const [vendor, platformSettings] = await Promise.all([
+        getVendorById(vendorId),
+        getPlatformSettings(),
+      ]);
+      if (!vendor) {
+        res.status(404).json({ error: 'Vendor not found' });
+        return;
+      }
+      const published = vendor.settings.loginBranding || null;
+      const draftDoc = await getLoginBrandingDraft(vendorLoginScope(vendorId));
+      const draft = (draftDoc?.draft as LoginBrandingContent | undefined) || null;
+      // Effective preview for the editor: defaults <- platform <- vendor published <- draft.
+      const effective = mergeLoginBranding(
+        defaultLoginBranding(),
+        platformSettings.loginBranding || null,
+        published,
+        draft
+      );
+      const out: LoginBrandingSettingsResponse = { published, draft, effective };
+      res.json(out);
+    }
+  );
+
+  app.put(
+    '/api/vendor/login-branding',
+    requireVendorPermission('settings', 'edit', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const vendorId = req.authUser!.vendorId!;
+      const body = req.body as { branding?: unknown; publish?: boolean };
+      const content = sanitizeLoginBrandingContent(body?.branding);
+      if (body?.publish) {
+        const updated = await publishVendorLoginBranding(vendorId, content);
+        if (!updated) {
+          res.status(404).json({ error: 'Vendor not found' });
+          return;
+        }
+        const [platformSettings, draftDoc] = await Promise.all([
+          getPlatformSettings(),
+          getLoginBrandingDraft(vendorLoginScope(vendorId)),
+        ]);
+        res.json({
+          published: updated.settings.loginBranding || null,
+          draft: (draftDoc?.draft as LoginBrandingContent | undefined) || null,
+          effective: mergeLoginBranding(
+            defaultLoginBranding(),
+            platformSettings.loginBranding || null,
+            updated.settings.loginBranding || null
+          ),
+        } satisfies LoginBrandingSettingsResponse);
+        return;
+      }
+      await saveLoginBrandingDraft(vendorLoginScope(vendorId), 'vendor', vendorId, content);
+      const [vendor, platformSettings] = await Promise.all([
+        getVendorById(vendorId),
+        getPlatformSettings(),
+      ]);
+      if (!vendor) {
+        res.status(404).json({ error: 'Vendor not found' });
+        return;
+      }
+      const draftDoc = await getLoginBrandingDraft(vendorLoginScope(vendorId));
+      res.json({
+        published: vendor.settings.loginBranding || null,
+        draft: (draftDoc?.draft as LoginBrandingContent | undefined) || null,
+        effective: mergeLoginBranding(
+          defaultLoginBranding(),
+          platformSettings.loginBranding || null,
+          vendor.settings.loginBranding || null,
+          (draftDoc?.draft as LoginBrandingContent | undefined) || null
+        ),
+      } satisfies LoginBrandingSettingsResponse);
+    }
+  );
+
+  app.post(
+    '/api/vendor/login-branding/publish',
+    requireVendorPermission('settings', 'edit', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const vendorId = req.authUser!.vendorId!;
+      const body = req.body as { branding?: unknown } | undefined;
+      let content: LoginBrandingContent | null = null;
+      if (body && body.branding !== undefined) {
+        content = sanitizeLoginBrandingContent(body.branding);
+      } else {
+        const draftDoc = await getLoginBrandingDraft(vendorLoginScope(vendorId));
+        if (draftDoc?.draft) content = draftDoc.draft as LoginBrandingContent;
+      }
+      if (!content) {
+        res.status(400).json({ error: 'No login branding draft to publish.' });
+        return;
+      }
+      const updated = await publishVendorLoginBranding(vendorId, content);
+      if (!updated) {
+        res.status(404).json({ error: 'Vendor not found' });
+        return;
+      }
+      const platformSettings = await getPlatformSettings();
+      res.json({
+        published: updated.settings.loginBranding || null,
+        draft: null,
+        effective: mergeLoginBranding(
+          defaultLoginBranding(),
+          platformSettings.loginBranding || null,
+          updated.settings.loginBranding || null
+        ),
+      } satisfies LoginBrandingSettingsResponse);
+    }
+  );
+
+  app.post(
+    '/api/vendor/login-branding/restore',
+    requireVendorPermission('settings', 'edit', 'settings'),
+    async (req: AuthedRequest, res) => {
+      const vendorId = req.authUser!.vendorId!;
+      const updated = await updateVendor(vendorId, (v) => {
+        const settings = { ...v.settings };
+        delete settings.loginBranding;
+        return { ...v, settings, updatedAt: new Date().toISOString() };
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Vendor not found' });
+        return;
+      }
+      await deleteLoginBrandingDraft(vendorLoginScope(vendorId));
+      broadcastEvent(
+        { type: 'vendor:updated', vendorId: updated.id, vendorSlug: updated.slug, payload: updated },
+        ['admin', `vendor:${updated.id}`, `public:${updated.slug}`]
+      );
+      const [platformSettings, draftDoc] = await Promise.all([
+        getPlatformSettings(),
+        getLoginBrandingDraft(vendorLoginScope(vendorId)),
+      ]);
+      res.json({
+        published: null,
+        draft: null,
+        effective: mergeLoginBranding(
+          defaultLoginBranding(),
+          platformSettings.loginBranding || null,
+          null,
+          (draftDoc?.draft as LoginBrandingContent | undefined) || null
+        ),
+      } satisfies LoginBrandingSettingsResponse);
+    }
+  );
 
   // --- Dedicated Special Offers & Promotional Popup Management ---
   app.put('/api/vendor/offers', requireVendorPermission('offers', 'edit', 'offers'), async (req: AuthedRequest, res) => {
@@ -4678,6 +4928,32 @@ function configureApp(app: express.Express): void {
     const platformSettings = await getPlatformSettings();
     const json = setPublicPlatformJsonCache({ platformSettings });
     res.type('application/json').send(json);
+  });
+
+  // Public login-page branding. Optional ?vendor=<slug> resolves that tenant's
+  // published branding (falling back per-field to platform, then defaults).
+  // Exposes display content only — drafts and internal settings are never read.
+  app.get('/api/public/login-branding', async (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+    const vendorSlug = typeof req.query.vendor === 'string' ? req.query.vendor.trim().toLowerCase() : '';
+    const [platformSettings, vendor] = await Promise.all([
+      getPlatformSettings(),
+      vendorSlug ? getVendorBySlug(vendorSlug) : Promise.resolve(undefined),
+    ]);
+    const platformBranding = platformSettings.loginBranding || null;
+    const vendorBranding = vendor?.settings.loginBranding || null;
+    const branding = resolveLoginBranding(platformBranding, vendorBranding);
+    const source = hasOwnBranding(vendorBranding)
+      ? 'vendor'
+      : hasOwnBranding(platformBranding)
+        ? 'platform'
+        : 'default';
+    const out: PublicLoginBrandingResponse = {
+      branding,
+      source,
+      ...(vendor ? { vendorSlug: vendor.slug } : {}),
+    };
+    res.json(out);
   });
 
   app.get('/api/public/vendors', async (_req, res) => {

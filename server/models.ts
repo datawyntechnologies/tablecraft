@@ -32,6 +32,25 @@ const PlatformSettingsSchema = new Schema(
 );
 export const PlatformSettingsModel = model('PlatformSettings', PlatformSettingsSchema, 'platformsettings');
 
+// Unpublished login-branding drafts. Kept OUTSIDE vendor/platform settings
+// documents so drafts can never leak through public storefront payloads or
+// realtime broadcasts — only the authenticated owner/admin endpoints read them.
+const LoginBrandingDraftSchema = new Schema(
+  {
+    key: { type: String, unique: true, required: true }, // 'platform' | 'vendor:<vendorId>'
+    scope: { type: String, enum: ['platform', 'vendor'], required: true },
+    vendorId: str,
+    draft: { type: Schema.Types.Mixed, required: true },
+    updatedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+export const LoginBrandingDraftModel = model(
+  'LoginBrandingDraft',
+  LoginBrandingDraftSchema,
+  'loginbrandingdrafts'
+);
+
 // =========================================================================
 // VENDORS
 // =========================================================================

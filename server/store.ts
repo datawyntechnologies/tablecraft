@@ -5,6 +5,7 @@ import type {
   Customer,
   DiningTable,
   MenuItem,
+  LoginBrandingContent,
   NotificationLog,
   NotificationTemplate,
   Order,
@@ -26,6 +27,7 @@ import {
   CampaignModel,
   CounterModel,
   CustomerModel,
+  LoginBrandingDraftModel,
   MenuCategoryModel,
   MenuItemModel,
   NotificationLogModel,
@@ -121,6 +123,7 @@ export async function initStore(): Promise<void> {
       RealtimeEventModel.init(),
       OfferRedemptionModel.init(),
       OfferUsageCounterModel.init(),
+      LoginBrandingDraftModel.init(),
     ]);
   } catch (err) {
     mongoConnected = false;
@@ -284,6 +287,45 @@ export async function updatePlatformSettings(
   );
   invalidatePublicCache();
   return next;
+}
+
+// =========================================================================
+// LOGIN BRANDING DRAFTS
+// Drafts live in a dedicated collection — never inside public settings
+// payloads — so unpublished branding cannot leak to storefronts or WS rooms.
+// =========================================================================
+export type LoginBrandingScope = 'platform' | `vendor:${string}`;
+
+export async function getLoginBrandingDraft(scope: LoginBrandingScope) {
+  const d = await LoginBrandingDraftModel.findOne({ key: scope }).lean();
+  return (
+    (d as { draft?: unknown; updatedAt?: string; scope?: string; vendorId?: string } | null) ?? null
+  );
+}
+
+export async function saveLoginBrandingDraft(
+  scope: LoginBrandingScope,
+  scopeKind: 'platform' | 'vendor',
+  vendorId: string | undefined,
+  draft: unknown
+): Promise<void> {
+  await LoginBrandingDraftModel.findOneAndUpdate(
+    { key: scope },
+    {
+      $set: {
+        key: scope,
+        scope: scopeKind,
+        vendorId: vendorId || null,
+        draft,
+        updatedAt: new Date().toISOString(),
+      },
+    },
+    { upsert: true }
+  );
+}
+
+export async function deleteLoginBrandingDraft(scope: LoginBrandingScope): Promise<void> {
+  await LoginBrandingDraftModel.deleteOne({ key: scope });
 }
 
 // =========================================================================
@@ -1150,6 +1192,7 @@ export {
   CampaignModel,
   CounterModel,
   CustomerModel,
+  LoginBrandingDraftModel,
   MenuCategoryModel,
   MenuItemModel,
   NotificationLogModel,

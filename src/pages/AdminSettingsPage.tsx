@@ -5,6 +5,7 @@ import AdminLayout from './AdminLayout';
 import { useAuth } from '../context/AuthContext';
 import { usePlatform } from '../context/PlatformContext';
 import { BrandMark } from '../components/BrandMark';
+import LoginBrandingEditor from '../components/LoginBrandingEditor';
 import type { PlatformSettings } from '../shared/types';
 
 export default function AdminSettingsPage() {
@@ -576,6 +577,16 @@ export default function AdminSettingsPage() {
           </Link>
         </section>
       </form>
+
+      <div className="mt-8 max-w-6xl">
+        <div className="mb-4">
+          <h2 className="font-display text-lg font-bold text-slate-950">Login Page Branding</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Customize the platform-wide sign-in page shown at /login. Vendors can override this with their own tenant branding.
+          </p>
+        </div>
+        <LoginBrandingEditor endpoint="/api/admin/login-branding" />
+      </div>
     </AdminLayout>
   );
 }
