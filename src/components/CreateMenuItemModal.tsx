@@ -17,7 +17,7 @@ interface CreateMenuItemModalProps {
 
 /**
  * Inline product creator used inside the combo builder. Creates a real
- * MenuItem via POST /api/vendor/menu — either a Combo Only component or a
+ * MenuItem via POST /api/vendor/menu — either a Combo Component or a
  * Common product that also appears on the public menu.
  */
 export function CreateMenuItemModal({
@@ -307,12 +307,12 @@ export function CreateMenuItemModal({
                     [
                       {
                         key: 'combo_only',
-                        label: 'Combo Only',
+                        label: 'Combo Component',
                         hint: 'Only usable inside combos',
                       },
                       {
                         key: 'common',
-                        label: 'Common Product',
+                        label: 'Regular Product',
                         hint: 'Public menu + combos',
                       },
                     ] as const

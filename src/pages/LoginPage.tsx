@@ -185,7 +185,7 @@ export default function LoginPage() {
             src={left.decorativeImageUrl}
             alt=""
             aria-hidden="true"
-            className="pointer-events-none absolute bottom-10 left-10 w-44 h-44 rounded-2xl object-cover border border-white/15 shadow-2xl hidden xl:block"
+            className="pointer-events-none absolute bottom-10 left-10 w-44 h-44 object-cover border border-white/15 shadow-2xl hidden xl:block"
           />
         )}
 
@@ -222,11 +222,11 @@ export default function LoginPage() {
                 <img
                   src={card.logoUrl || logoUrl}
                   alt=""
-                  className="w-12 h-12 rounded-2xl object-cover mx-auto mb-4 border border-slate-200"
+                  className="w-12 h-12 object-cover mx-auto mb-4 border border-slate-200"
                 />
               ) : (
                 <span
-                  className="w-12 h-12 rounded-2xl mx-auto mb-4 flex items-center justify-center text-white"
+                  className="w-12 h-12 mx-auto mb-4 flex items-center justify-center text-white"
                   style={{ backgroundColor: accent }}
                 >
                   <UtensilsCrossed className="w-6 h-6" />

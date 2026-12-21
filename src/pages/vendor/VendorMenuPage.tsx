@@ -605,8 +605,8 @@ export default function VendorMenuPage() {
               aria-label="Filter by product usage"
             >
               <option value="all">All Usage</option>
-              <option value="common">Common Products</option>
-              <option value="combo_only">Combo Only</option>
+              <option value="common">Regular Products</option>
+              <option value="combo_only">Combo Components</option>
             </select>
 
             <span className="text-xs text-slate-500 whitespace-nowrap">
@@ -701,7 +701,7 @@ export default function VendorMenuPage() {
                       )}
                       {item.availabilityType === 'combo_only' && (
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200 text-[10px] font-bold uppercase tracking-wide">
-                          Combo Only
+                          Combo Component
                         </span>
                       )}
                     </div>
@@ -882,7 +882,7 @@ export default function VendorMenuPage() {
                               )}
                               {item.availabilityType === 'combo_only' && (
                                 <span className="px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200 text-[9px] font-bold uppercase tracking-wide shrink-0">
-                                  Combo Only
+                                  Combo Component
                                 </span>
                               )}
                             </p>
@@ -1039,11 +1039,11 @@ export default function VendorMenuPage() {
                   </span>
                 ) : viewDish.availabilityType === 'combo_only' ? (
                   <span className="px-2.5 py-1 rounded-md bg-violet-100 text-violet-800 border border-violet-200 text-[11px] font-semibold">
-                    Combo Only — hidden from the public menu, used inside combos
+                    Combo Component — hidden from the public menu, used inside combos
                   </span>
                 ) : (
                   <span className="px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
-                    Common Product — sold individually & usable in combos
+                    Regular Product — sold individually & usable in combos
                   </span>
                 )}
               </div>
@@ -1253,12 +1253,12 @@ export default function VendorMenuPage() {
                       [
                         {
                           key: 'common',
-                          label: 'Common Product',
+                          label: 'Regular Product',
                           hint: 'Public menu + usable in combos',
                         },
                         {
                           key: 'combo_only',
-                          label: 'Combo Only',
+                          label: 'Combo Component',
                           hint: 'Hidden from menu — combo component',
                         },
                       ] as const
@@ -1591,7 +1591,7 @@ export default function VendorMenuPage() {
                         {comboCandidates.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.name}
-                            {m.availabilityType === 'combo_only' ? ' (Combo Only)' : ''} — {cur}
+                            {m.availabilityType === 'combo_only' ? ' (Combo Component)' : ''} — {cur}
                             {m.price}
                           </option>
                         ))}

@@ -1781,7 +1781,7 @@ export default function PublicQrMenuPage() {
           <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1">
             {[
               { key: 'all', label: 'All Items' },
-              { key: 'single', label: 'Singles' },
+              { key: 'single', label: 'Individual Items' },
               { key: 'combo', label: 'Combos' },
             ].map((t) => {
               const active = typeFilter === t.key;
