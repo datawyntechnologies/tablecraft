@@ -186,6 +186,7 @@ const MenuItemSchema = new Schema(
     review: str,
     badge: str,
     productType: { type: String, enum: ['single', 'combo'], default: 'single' },
+    availabilityType: { type: String, enum: ['common', 'combo_only'], default: 'common' },
     comboItems: { type: [Schema.Types.Mixed], default: [] }, // ComboComponent[] {menuItemId, qty}
     ord: { type: Number }, // preserves original array order for display
   },

@@ -226,7 +226,9 @@ export default function VendorPosPage() {
 
   const filteredMenu = menuItems.filter(
     (m) =>
-      !walkinSearch.trim() || m.name.toLowerCase().includes(walkinSearch.trim().toLowerCase())
+      // Combo-only components are never sold standalone — not even at POS.
+      (m.availabilityType || 'common') !== 'combo_only' &&
+      (!walkinSearch.trim() || m.name.toLowerCase().includes(walkinSearch.trim().toLowerCase()))
   );
 
   const pendingPosOrders = orders.filter(

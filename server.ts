@@ -20,6 +20,7 @@ import { dispatchVendorNotification } from './server/notifications.js';
 import {
   computeVendorOrderDraft,
   createGatewayIntent,
+  resolveOrderLines,
   finalizePublicOrder,
   getPublicPaymentCapabilities,
   recordBillSettlementPayments,
@@ -174,6 +175,7 @@ import { getSaasJobStatus, runSaasScheduledJobs } from './server/saas-jobs.js';
 import { getUsageSummary, getVendorUsageDetail, trackFeatureUsage } from './server/usage.js';
 import { hasOwnBranding, sanitizeLoginBrandingContent } from './server/login-branding.js';
 import { isSafeHexColor, isSafeImageUrl } from './server/validators.js';
+import { buildComboParts, toPublicMenuItems } from './server/menu-visibility.js';
 import {
   dismissVendorRecommendation,
   evaluateAllUpgradeSuggestions,
@@ -2065,7 +2067,10 @@ function configureApp(app: express.Express): void {
       rating: sanitizeDishRating(body.rating),
       review: sanitizeReviewText(body.review),
       badge: typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined,
-      productType: body.productType === 'combo' ? 'combo' : 'single',
+      // Combo-only components are always single products — they exist solely
+      // to be bundled inside combos and never sell standalone.
+      productType: body.productType === 'combo' && body.availabilityType !== 'combo_only' ? 'combo' : 'single',
+      availabilityType: body.availabilityType === 'combo_only' ? 'combo_only' : 'common',
       comboItems: [],
     };
     if (item.productType === 'combo') {
@@ -2122,6 +2127,25 @@ function configureApp(app: express.Express): void {
       return;
     }
     const effectiveType = nextProductType ?? existing.productType ?? 'single';
+    // A product referenced as a combo component cannot itself become a combo
+    // (no nested combos — sanitizeComboComponents enforces this at write time).
+    if (effectiveType === 'combo' && (existing.productType || 'single') !== 'combo') {
+      const all = await listMenuItems(vendorId);
+      const usedBy = all
+        .filter(
+          (m) =>
+            m.id !== req.params.itemId &&
+            (m.productType || 'single') === 'combo' &&
+            (m.comboItems || []).some((c) => c.menuItemId === req.params.itemId)
+        )
+        .map((m) => m.name);
+      if (usedBy.length > 0) {
+        res.status(400).json({
+          error: `This product is used inside combo(s): ${usedBy.join(', ')}. Remove it from those combos first.`,
+        });
+        return;
+      }
+    }
     let nextComboItems = existing.comboItems || [];
     if (nextProductType === 'single') {
       nextComboItems = [];
@@ -2160,6 +2184,14 @@ function configureApp(app: express.Express): void {
       review: body.review !== undefined ? sanitizeReviewText(body.review) : m.review,
       badge: body.badge !== undefined ? (typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined) : m.badge,
       productType: effectiveType,
+      availabilityType:
+        effectiveType === 'combo'
+          ? 'common'
+          : body.availabilityType !== undefined
+            ? body.availabilityType === 'combo_only'
+              ? 'combo_only'
+              : 'common'
+            : m.availabilityType || 'common',
       comboItems: nextComboItems,
     }));
     if (!updated) {
@@ -2195,6 +2227,25 @@ function configureApp(app: express.Express): void {
 
   app.delete('/api/vendor/menu/:itemId', requireVendorPermission('menu', 'delete', 'menu'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
+    // Block accidental deletion of products referenced as combo components —
+    // the vendor must explicitly confirm with ?force=true.
+    if (req.query.force !== 'true') {
+      const all = await listMenuItems(vendorId);
+      const usedBy = all
+        .filter(
+          (m) =>
+            (m.productType || 'single') === 'combo' &&
+            (m.comboItems || []).some((c) => c.menuItemId === req.params.itemId)
+        )
+        .map((m) => m.name);
+      if (usedBy.length > 0) {
+        res.status(409).json({
+          error: `This product is used inside combo(s): ${usedBy.join(', ')}. Deleting it will make those combos unavailable until updated.`,
+          combos: usedBy,
+        });
+        return;
+      }
+    }
     const ok = await deleteMenuItem(vendorId, req.params.itemId);
     if (!ok) {
       res.status(404).json({ error: 'Menu item not found' });
@@ -2406,58 +2457,14 @@ function configureApp(app: express.Express): void {
     }
 
     const menu = await listMenuItems(vendorId);
-    const resolvedItems: OrderItem[] = [];
-    for (const line of body.items) {
-      const dish = menu.find((m) => m.id === line.menuItemId);
-      if (!dish) continue;
-      const qty = Math.max(1, Number(line.qty) || 1);
-      const mods = (line.modifierIds || [])
-        .map((mid) => dish.modifiers.find((m) => m.id === mid))
-        .filter((m): m is NonNullable<typeof m> => Boolean(m))
-        .map((m) => ({ name: m.name, price: m.price }));
-      const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
-
-      // Combo products snapshot their components at order time (same rule as
-      // public checkout) so KOT/bills stay accurate after menu edits.
-      let comboItems: OrderItem['comboItems'];
-      let comboOriginalTotal: number | undefined;
-      if ((dish.productType || 'single') === 'combo' && Array.isArray(dish.comboItems) && dish.comboItems.length) {
-        const snapshot: NonNullable<OrderItem['comboItems']> = [];
-        let perComboOriginal = 0;
-        let comboValid = true;
-        for (const comp of dish.comboItems) {
-          const component = menu.find((m) => m.id === comp.menuItemId);
-          if (!component || (component.productType || 'single') === 'combo' || component.available === false) {
-            comboValid = false;
-            break;
-          }
-          const compQtyRaw = Math.max(1, Math.min(99, Math.floor(Number(comp.qty) || 1)));
-          snapshot.push({
-            menuItemId: component.id,
-            name: component.name,
-            qty: compQtyRaw * qty,
-            unitPrice: component.price,
-          });
-          perComboOriginal += component.price * compQtyRaw;
-        }
-        if (!comboValid || snapshot.length === 0) continue;
-        comboItems = snapshot;
-        comboOriginalTotal = Number((perComboOriginal * qty).toFixed(2));
-      }
-
-      resolvedItems.push({
-        menuItemId: dish.id,
-        name: dish.name,
-        qty,
-        unitPrice: dish.price,
-        modifiers: mods,
-        lineTotal: Number((unitWithMods * qty).toFixed(2)),
-        notes: line.notes?.trim() || undefined,
-        isCombo: comboItems ? true : undefined,
-        comboItems,
-        comboOriginalTotal,
-      });
+    // Shared resolver: combo-only components are a hard 400 here too — staff
+    // cannot ring them up standalone. POS keeps its legacy qty handling.
+    const resolved = resolveOrderLines(menu, body.items, { clampQty: false });
+    if ('error' in resolved) {
+      res.status(400).json({ error: resolved.error });
+      return;
     }
+    const resolvedItems = resolved.items;
 
     if (resolvedItems.length === 0) {
       res.status(400).json({ error: 'No valid menu items selected.' });
@@ -4981,15 +4988,20 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Restaurant storefront not found.' });
       return;
     }
-    const [menuItems, tables, publishedReviews, reviewStats] = await Promise.all([
+    const [allMenuItems, tables, publishedReviews, reviewStats] = await Promise.all([
       listMenuItems(vendor.id),
       listTables(vendor.id),
       listPublishedReviews(vendor.id, 50),
       getPublishedReviewStats(vendor.id),
     ]);
+    // Combo-only components are never exposed as standalone public items —
+    // they only ship inside combos, resolved below into `comboParts`.
+    const menuItems = toPublicMenuItems(allMenuItems);
+    const comboParts = buildComboParts(allMenuItems, menuItems);
     const payload = {
       vendor: buildPublicVendorProfile(vendor),
       menuItems,
+      comboParts,
       tables: tables.map((t) => ({ id: t.id, number: t.number, label: t.label, zone: t.zone })),
       reviews: publishedReviews.map(publicReviewPayload),
       reviewSummary: reviewStats,

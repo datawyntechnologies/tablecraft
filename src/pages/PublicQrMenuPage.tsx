@@ -39,6 +39,7 @@ import { BrandMark, DishVisual } from '../components/BrandMark';
 import { ComboItemsList } from '../components/ComboItemsList';
 import { OfferPopupModal } from '../components/OfferPopupModal';
 import { PaymentGatewayModal } from '../components/PaymentGatewayModal';
+import { PublicProductModal, type PublicComboInfo } from '../components/PublicProductModal';
 import { SeoHead } from '../components/SeoHead';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type {
@@ -62,6 +63,14 @@ interface PublicTableOption {
   number: string;
   label: string;
   zone: string;
+}
+
+/** Resolved name/price for combo components — includes combo-only products
+ *  that are intentionally absent from the public `menuItems` list. */
+interface ComboPartInfo {
+  name: string;
+  price: number;
+  available: boolean;
 }
 
 interface CartItem {
@@ -133,6 +142,7 @@ const storefrontMemoryCache = new Map<
   {
     vendor: PublicVendorProfile;
     menuItems: MenuItem[];
+    comboParts: Record<string, ComboPartInfo>;
     tables: PublicTableOption[];
     reviews: PublicReview[];
     reviewSummary: ReviewSummary;
@@ -151,6 +161,9 @@ export default function PublicQrMenuPage() {
   const cachedStorefront = storefrontMemoryCache.get(vendorSlug.toLowerCase());
   const [vendor, setVendor] = useState<PublicVendorProfile | null>(cachedStorefront?.vendor || null);
   const [menuItems, setMenuItems] = useState<MenuItem[]>(cachedStorefront?.menuItems || []);
+  const [comboParts, setComboParts] = useState<Record<string, ComboPartInfo>>(
+    cachedStorefront?.comboParts || {}
+  );
   const [tables, setTables] = useState<PublicTableOption[]>(cachedStorefront?.tables || []);
   const [reviews, setReviews] = useState<PublicReview[]>(cachedStorefront?.reviews || []);
   const [reviewSummary, setReviewSummary] = useState<ReviewSummary>(
@@ -164,6 +177,8 @@ export default function PublicQrMenuPage() {
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [dietaryFilter, setDietaryFilter] = useState<'all' | DietaryType>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'single' | 'combo'>('all');
+  const [detailDish, setDetailDish] = useState<MenuItem | null>(null);
   const [showMobileFilterBar, setShowMobileFilterBar] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -258,11 +273,13 @@ export default function PublicQrMenuPage() {
         return;
       }
       const nextMenu = data.menuItems || [];
+      const nextComboParts = (data.comboParts || {}) as Record<string, ComboPartInfo>;
       const nextTables = data.tables || [];
       const nextReviews = data.reviews || [];
       const nextSummary = data.reviewSummary || { average: 0, count: 0 };
       setVendor(data.vendor);
       setMenuItems(nextMenu);
+      setComboParts(nextComboParts);
       setTables(nextTables);
       setReviews(nextReviews);
       setReviewSummary(nextSummary);
@@ -270,6 +287,7 @@ export default function PublicQrMenuPage() {
         storefrontMemoryCache.set(vendorSlug.toLowerCase(), {
           vendor: data.vendor,
           menuItems: nextMenu,
+          comboParts: nextComboParts,
           tables: nextTables,
           reviews: nextReviews,
           reviewSummary: nextSummary,
@@ -457,34 +475,37 @@ export default function PublicQrMenuPage() {
     return menuItems.filter((item) => {
       const catOk = activeCategory === 'All' || item.category === activeCategory;
       const dietOk = dietaryFilter === 'all' || item.dietary === dietaryFilter;
+      const typeOk = typeFilter === 'all' || (item.productType || 'single') === typeFilter;
       const q = search.trim().toLowerCase();
       const qOk =
         !q ||
         item.name.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q);
-      return catOk && dietOk && qOk;
+      return catOk && dietOk && typeOk && qOk;
     });
-  }, [menuItems, activeCategory, dietaryFilter, search]);
+  }, [menuItems, activeCategory, dietaryFilter, typeFilter, search]);
 
-  // Resolve a combo's components against the live menu for display (names and
-  // per-unit prices). Order snapshots are stored server-side at checkout.
+  // Resolve a combo's components for display. Components may be combo-only
+  // products, which never appear in `menuItems` — those resolve via the
+  // server-provided `comboParts` lookup instead.
   const comboComponentsFor = useCallback(
     (dish: MenuItem): OrderComboComponent[] =>
       (dish.comboItems || []).map((c) => {
         const m = menuItems.find((x) => x.id === c.menuItemId);
+        const p = comboParts[c.menuItemId];
         return {
           menuItemId: c.menuItemId,
-          name: m?.name || 'Item',
+          name: m?.name || p?.name || 'Item',
           qty: c.qty,
-          unitPrice: m?.price || 0,
+          unitPrice: m?.price ?? p?.price ?? 0,
         };
       }),
-    [menuItems]
+    [menuItems, comboParts]
   );
 
   const comboInfoFor = useCallback(
-    (dish: MenuItem) => {
+    (dish: MenuItem): PublicComboInfo | null => {
       if ((dish.productType || 'single') !== 'combo') return null;
       const parts = comboComponentsFor(dish);
       if (parts.length === 0) return null;
@@ -493,11 +514,15 @@ export default function PublicQrMenuPage() {
       // and available — mirrors the server-side snapshot validation.
       const unavailable = (dish.comboItems || []).some((c) => {
         const m = menuItems.find((x) => x.id === c.menuItemId);
-        return !m || m.available === false || (m.productType || 'single') === 'combo';
+        if (m) {
+          return m.available === false || (m.productType || 'single') === 'combo';
+        }
+        const p = comboParts[c.menuItemId];
+        return !p || p.available === false;
       });
       return { parts, original, savings: Math.max(0, original - dish.price), unavailable };
     },
-    [comboComponentsFor, menuItems]
+    [comboComponentsFor, menuItems, comboParts]
   );
 
   const isDishOrderable = useCallback(
@@ -518,6 +543,31 @@ export default function PublicQrMenuPage() {
       }
       const key = `${dish.id}::${Date.now().toString(36)}::${Math.random().toString(36).slice(2, 5)}`;
       return [...prev, { key, dish, qty: 1, modifiers: [], notes: '' }];
+    });
+  };
+
+  // Adds a dish with an explicit quantity and pre-selected modifiers — used by
+  // the product detail modal. Merges into an identical existing line when one
+  // exists (same dish + same modifier set + no notes).
+  const addToCartWithOptions = (dish: MenuItem, qty: number, modifiers: MenuModifier[]) => {
+    if (!isDishOrderable(dish)) return;
+    const safeQty = Math.max(1, Math.min(20, Math.floor(qty) || 1));
+    setCart((prev) => {
+      const modIds = new Set(modifiers.map((m) => m.id));
+      const existing = prev.find(
+        (c) =>
+          c.dish.id === dish.id &&
+          !c.notes &&
+          c.modifiers.length === modifiers.length &&
+          c.modifiers.every((m) => modIds.has(m.id))
+      );
+      if (existing) {
+        return prev.map((c) =>
+          c.key === existing.key ? { ...c, qty: Math.min(99, c.qty + safeQty) } : c
+        );
+      }
+      const key = `${dish.id}::${Date.now().toString(36)}::${Math.random().toString(36).slice(2, 5)}`;
+      return [...prev, { key, dish, qty: safeQty, modifiers: [...modifiers], notes: '' }];
     });
   };
 
@@ -1723,9 +1773,36 @@ export default function PublicQrMenuPage() {
           </section>
         )}
 
-        {/* Dietary Chips + Circular Category Photo Carousel — sticks as one
-            block directly beneath the sticky search row on mobile. */}
-        <section className="w-full min-w-0 space-y-4 sticky top-[108px] z-10 -mx-3 px-3 pt-2 pb-3 bg-[#FAF6F0]/95 dark:bg-[#121110]/95 backdrop-blur-md shadow-[0_6px_16px_-8px_rgba(0,0,0,0.15)] md:static md:z-auto md:mx-0 md:px-0 md:pt-0 md:pb-0 md:bg-transparent md:backdrop-blur-none md:shadow-none">
+        {/* Dietary Chips + Circular Category Photo Carousel — visible by
+            default in normal flow (not sticky); only the search row above
+            stays pinned on mobile. */}
+        <section className="w-full min-w-0 space-y-4">
+          {/* Product Type Filter (All / Single / Combo) — always visible */}
+          <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1">
+            {[
+              { key: 'all', label: 'All Items' },
+              { key: 'single', label: 'Singles' },
+              { key: 'combo', label: 'Combos' },
+            ].map((t) => {
+              const active = typeFilter === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setTypeFilter(t.key as typeof typeFilter)}
+                  className={`min-h-[34px] px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer border transition-colors shrink-0 ${
+                    active
+                      ? 'text-white border-transparent shadow-xs'
+                      : 'bg-white dark:bg-[#1C1917] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300 hover:border-stone-300'
+                  }`}
+                  style={active ? { backgroundColor: primary } : undefined}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Dietary Filter Strip (Always visible on desktop, toggleable/always-reachable on mobile) */}
           <div
             className={`${
@@ -1828,7 +1905,21 @@ export default function PublicQrMenuPage() {
                       !orderable ? 'opacity-60' : ''
                     }`}
                   >
-                    <div>
+                    {/* Tap target for the product detail sheet — the Add
+                        controls live outside this area so they never trigger it. */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`View details for ${dish.name}`}
+                      onClick={() => setDetailDish(dish)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setDetailDish(dish);
+                        }
+                      }}
+                      className="cursor-pointer"
+                    >
                       <div className="aspect-[4/3] relative overflow-hidden bg-stone-100 dark:bg-stone-800">
                         <DishVisual
                           name={dish.name}
@@ -1837,11 +1928,18 @@ export default function PublicQrMenuPage() {
                           accentColor={primary}
                           className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]"
                         />
-                        {dish.badge && (
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[var(--tc-primary)] text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
-                            {dish.badge}
-                          </span>
-                        )}
+                        <div className="absolute top-2 left-2 flex flex-col items-start gap-1">
+                          {dish.badge && (
+                            <span className="px-2 py-0.5 rounded-md bg-[var(--tc-primary)] text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
+                              {dish.badge}
+                            </span>
+                          )}
+                          {combo && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
+                              Combo
+                            </span>
+                          )}
+                        </div>
                         <div className="absolute top-2 right-2">
                           <DietarySquare dietary={dish.dietary} />
                         </div>
@@ -1851,49 +1949,6 @@ export default function PublicQrMenuPage() {
                         <h3 className="font-display font-bold text-xs sm:text-base text-stone-950 dark:text-white leading-snug line-clamp-1 sm:line-clamp-2">
                           {dish.name}
                         </h3>
-                        <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 line-clamp-2 leading-relaxed">
-                          {dish.description}
-                        </p>
-                        {dish.dietaryTags && dish.dietaryTags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            {dish.dietaryTags.slice(0, 3).map((tag) => (
-                              <span
-                                key={tag}
-                                className="px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-[9px] sm:text-[10px] font-semibold text-stone-600 dark:text-stone-300 border border-stone-200 dark:border-stone-700"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                            {dish.dietaryTags.length > 3 && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-[9px] sm:text-[10px] font-semibold text-stone-500">
-                                +{dish.dietaryTags.length - 3}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {combo && (
-                          <div className="pt-0.5 space-y-1">
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900 text-[9px] font-bold uppercase tracking-wide">
-                              Combo
-                            </span>
-                            <p className="text-[10px] sm:text-[11px] text-stone-500 dark:text-stone-400 leading-snug line-clamp-2">
-                              {combo.parts.map((p) => `${p.qty}× ${p.name}`).join(' + ')}
-                            </p>
-                          </div>
-                        )}
-                        {dish.review && (
-                          <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 italic line-clamp-2 leading-relaxed">
-                            &ldquo;{dish.review}&rdquo;
-                          </p>
-                        )}
-                        <div className="flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-300 pt-0.5">
-                          <Star className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />
-                          <span className="font-semibold">
-                            {dish.rating ? dish.rating.toFixed(1) : '4.8'}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{dish.prepTimeMins} mins</span>
-                        </div>
                       </div>
                     </div>
 
@@ -3016,6 +3071,17 @@ export default function PublicQrMenuPage() {
           }}
         />
       )}
+
+      {/* Product Detail Sheet (bottom-sheet on mobile, centered on desktop) */}
+      <PublicProductModal
+        dish={detailDish}
+        combo={detailDish ? comboInfoFor(detailDish) : null}
+        currency={cur}
+        primary={primary}
+        orderable={detailDish ? isDishOrderable(detailDish) : false}
+        onClose={() => setDetailDish(null)}
+        onAdd={(d, q, mods) => addToCartWithOptions(d, q, mods)}
+      />
     </div>
   );
 }

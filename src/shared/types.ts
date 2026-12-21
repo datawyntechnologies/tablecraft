@@ -376,6 +376,12 @@ export interface MenuItem {
   badge?: string;
   /** 'single' (default) or 'combo'. Combos sell as one item containing fixed components. */
   productType?: 'single' | 'combo';
+  /**
+   * 'common' (default) products are visible and purchasable on the public menu.
+   * 'combo_only' products are hidden from the public menu and can only be sold
+   * as components inside combo products.
+   */
+  availabilityType?: 'common' | 'combo_only';
   /** Component products for combo items (references other menu item ids). */
   comboItems?: ComboComponent[];
 }

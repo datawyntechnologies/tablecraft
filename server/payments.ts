@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import QRCode from 'qrcode';
 import type {
   Bill,
+  MenuItem,
   Order,
   OrderComboComponent,
   OrderItem,
@@ -41,6 +42,7 @@ import {
   withTransaction,
 } from './store.js';
 import { OfferRedemptionModel, PaymentIntentModel, PaymentModel } from './models.js';
+import { isComboOnlyProduct } from './menu-visibility.js';
 
 const GATEWAY_HMAC_SECRET =
   process.env.PAYMENT_GATEWAY_SECRET && process.env.PAYMENT_GATEWAY_SECRET.trim().length >= 16
@@ -197,6 +199,97 @@ function isValidExpiry(expiry: string): boolean {
   return year > curYear || (year === curYear && month >= curMonth);
 }
 
+export interface OrderLineInput {
+  menuItemId: string;
+  qty?: number;
+  modifierIds?: string[];
+  notes?: string;
+}
+
+/**
+ * Resolve client-submitted order lines against the vendor's server-side menu.
+ * Shared by public checkout (orders / payment-intent / payment-verify) and
+ * POS billing so both enforce identical rules:
+ *
+ *  - Unknown ids are skipped; callers decide whether an empty result is an
+ *    error ('Selected items are no longer available.' / 'No valid menu
+ *    items selected.').
+ *  - Combo-only components are NEVER orderable standalone — this is a hard
+ *    validation error, not a silent skip, so clients get a clear 400 instead
+ *    of a partial order.
+ *  - Combo products snapshot their components at order time so later menu
+ *    edits never rewrite order history. Component prices come from the
+ *    server-side menu — never from the client.
+ */
+export function resolveOrderLines(
+  menu: MenuItem[],
+  lines: OrderLineInput[],
+  opts?: { requireAvailable?: boolean; clampQty?: boolean }
+): { items: OrderItem[] } | { error: string } {
+  const requireAvailable = opts?.requireAvailable === true;
+  const clampQty = opts?.clampQty !== false;
+  const menuMap = new Map(menu.map((m) => [m.id, m]));
+  const resolvedItems: OrderItem[] = [];
+  for (const line of lines) {
+    const dish = menuMap.get(line.menuItemId);
+    if (!dish) continue;
+    if (isComboOnlyProduct(dish)) {
+      return {
+        error: `"${dish.name}" is a combo-only item and cannot be ordered on its own.`,
+      };
+    }
+    if (requireAvailable && !dish.available) continue;
+    const qty = clampQty
+      ? Math.max(1, Math.min(99, Math.floor(Number(line.qty) || 1)))
+      : Math.max(1, Number(line.qty) || 1);
+    const mods = (line.modifierIds || [])
+      .map((mid) => dish.modifiers.find((m) => m.id === mid))
+      .filter((m): m is NonNullable<typeof m> => Boolean(m))
+      .map((m) => ({ name: m.name, price: m.price }));
+    const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
+
+    let comboItems: OrderComboComponent[] | undefined;
+    let comboOriginalTotal: number | undefined;
+    if ((dish.productType || 'single') === 'combo' && Array.isArray(dish.comboItems) && dish.comboItems.length) {
+      const snapshot: OrderComboComponent[] = [];
+      let perComboOriginal = 0;
+      let comboValid = true;
+      for (const comp of dish.comboItems) {
+        const component = menuMap.get(comp.menuItemId);
+        if (!component || (component.productType || 'single') === 'combo' || component.available === false) {
+          comboValid = false;
+          break;
+        }
+        const compQtyRaw = Math.max(1, Math.min(99, Math.floor(Number(comp.qty) || 1)));
+        snapshot.push({
+          menuItemId: component.id,
+          name: component.name,
+          qty: compQtyRaw * qty,
+          unitPrice: component.price,
+        });
+        perComboOriginal += component.price * compQtyRaw;
+      }
+      if (!comboValid || snapshot.length === 0) continue;
+      comboItems = snapshot;
+      comboOriginalTotal = Number((perComboOriginal * qty).toFixed(2));
+    }
+
+    resolvedItems.push({
+      menuItemId: dish.id,
+      name: dish.name,
+      qty,
+      unitPrice: dish.price,
+      modifiers: mods,
+      lineTotal: Number((unitWithMods * qty).toFixed(2)),
+      notes: line.notes?.trim() || undefined,
+      isCombo: comboItems ? true : undefined,
+      comboItems,
+      comboOriginalTotal,
+    });
+  }
+  return { items: resolvedItems };
+}
+
 export async function computeVendorOrderDraft(
   vendor: Vendor,
   body: PublicOrderRequestBody
@@ -248,60 +341,11 @@ export async function computeVendorOrderDraft(
   }
 
   const menu = await listMenuItems(vendor.id);
-  const menuMap = new Map(menu.map((m) => [m.id, m]));
-  const resolvedItems: OrderItem[] = [];
-  for (const line of body.items) {
-    const dish = menuMap.get(line.menuItemId);
-    if (!dish || !dish.available) continue;
-    const qty = Math.max(1, Math.min(99, Math.floor(Number(line.qty) || 1)));
-    const mods = (line.modifierIds || [])
-      .map((mid) => dish.modifiers.find((m) => m.id === mid))
-      .filter((m): m is NonNullable<typeof m> => Boolean(m))
-      .map((m) => ({ name: m.name, price: m.price }));
-    const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
-
-    // Combo products snapshot their components at order time so later menu
-    // edits never rewrite order history. Component prices come from the
-    // server-side menu — never from the client.
-    let comboItems: OrderComboComponent[] | undefined;
-    let comboOriginalTotal: number | undefined;
-    if ((dish.productType || 'single') === 'combo' && Array.isArray(dish.comboItems) && dish.comboItems.length) {
-      const snapshot: OrderComboComponent[] = [];
-      let perComboOriginal = 0;
-      let comboValid = true;
-      for (const comp of dish.comboItems) {
-        const component = menuMap.get(comp.menuItemId);
-        if (!component || (component.productType || 'single') === 'combo' || component.available === false) {
-          comboValid = false;
-          break;
-        }
-        const compQtyRaw = Math.max(1, Math.min(99, Math.floor(Number(comp.qty) || 1)));
-        snapshot.push({
-          menuItemId: component.id,
-          name: component.name,
-          qty: compQtyRaw * qty,
-          unitPrice: component.price,
-        });
-        perComboOriginal += component.price * compQtyRaw;
-      }
-      if (!comboValid || snapshot.length === 0) continue;
-      comboItems = snapshot;
-      comboOriginalTotal = Number((perComboOriginal * qty).toFixed(2));
-    }
-
-    resolvedItems.push({
-      menuItemId: dish.id,
-      name: dish.name,
-      qty,
-      unitPrice: dish.price,
-      modifiers: mods,
-      lineTotal: Number((unitWithMods * qty).toFixed(2)),
-      notes: line.notes?.trim() || undefined,
-      isCombo: comboItems ? true : undefined,
-      comboItems,
-      comboOriginalTotal,
-    });
+  const resolved = resolveOrderLines(menu, body.items || [], { requireAvailable: true });
+  if ('error' in resolved) {
+    return { error: resolved.error, status: 400 };
   }
+  const resolvedItems = resolved.items;
 
   if (resolvedItems.length === 0) {
     return { error: 'Selected items are no longer available.', status: 400 };

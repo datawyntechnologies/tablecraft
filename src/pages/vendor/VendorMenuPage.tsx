@@ -18,6 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { DishVisual } from '../../components/BrandMark';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
+import { CreateMenuItemModal } from '../../components/CreateMenuItemModal';
 import { Modal } from '../../components/Modal';
 import { Pagination } from '../../components/Pagination';
 import { ViewToggle } from '../../components/ViewToggle';
@@ -46,6 +47,8 @@ export default function VendorMenuPage() {
   const { vendor, menuItems, reload } = useVendorWorkspace();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'single' | 'combo'>('all');
+  const [usageFilter, setUsageFilter] = useState<'all' | 'common' | 'combo_only'>('all');
   const [viewMode, setViewMode] = useViewModePreference('tc_view_vendor_menu', 'grid');
   const [page, setPage] = useState(1);
 
@@ -88,9 +91,11 @@ export default function VendorMenuPage() {
   const [badge, setBadge] = useState('');
   const [modifiers, setModifiers] = useState<MenuModifier[]>([]);
   const [productType, setProductType] = useState<'single' | 'combo'>('single');
+  const [availabilityType, setAvailabilityType] = useState<'common' | 'combo_only'>('common');
   const [comboItems, setComboItems] = useState<ComboComponent[]>([]);
   const [comboPickerId, setComboPickerId] = useState('');
   const [comboSearch, setComboSearch] = useState('');
+  const [createComponentOpen, setCreateComponentOpen] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -200,6 +205,34 @@ export default function VendorMenuPage() {
       return sum + (m?.price || 0) * Math.max(1, c.qty || 1);
     }, 0);
 
+  // Names of combo products that reference a given menu item as a component.
+  const combosUsing = (itemId: string): string[] =>
+    menuItems
+      .filter(
+        (m) =>
+          (m.productType || 'single') === 'combo' &&
+          (m.comboItems || []).some((c) => c.menuItemId === itemId)
+      )
+      .map((m) => m.name);
+
+  // For combo products: names of components that are missing, unavailable,
+  // or themselves combos — those combos can't be ordered until fixed.
+  const comboIssues = (item: MenuItem): string[] => {
+    if ((item.productType || 'single') !== 'combo') return [];
+    const issues: string[] = [];
+    for (const c of item.comboItems || []) {
+      const m = menuItems.find((x) => x.id === c.menuItemId);
+      if (!m) {
+        issues.push('a removed product');
+      } else if ((m.productType || 'single') === 'combo') {
+        issues.push(`${m.name} (nested combo)`);
+      } else if (m.available === false) {
+        issues.push(`${m.name} (sold out)`);
+      }
+    }
+    return issues;
+  };
+
   const openNew = () => {
     setEditing(null);
     setName('');
@@ -220,6 +253,7 @@ export default function VendorMenuPage() {
     setBadge('');
     setModifiers([]);
     setProductType('single');
+    setAvailabilityType('common');
     setComboItems([]);
     setComboPickerId('');
     setComboSearch('');
@@ -247,6 +281,7 @@ export default function VendorMenuPage() {
     setBadge(item.badge || '');
     setModifiers(item.modifiers.map((m) => ({ ...m })));
     setProductType(item.productType || 'single');
+    setAvailabilityType(item.availabilityType || 'common');
     setComboItems((item.comboItems || []).map((c) => ({ ...c })));
     setComboPickerId('');
     setComboSearch('');
@@ -279,6 +314,7 @@ export default function VendorMenuPage() {
         badge,
         modifiers,
         productType,
+        availabilityType: productType === 'combo' ? 'common' : availabilityType,
         comboItems: productType === 'combo' ? comboItems : [],
       };
       if (editing) {
@@ -339,7 +375,11 @@ export default function VendorMenuPage() {
     if (!deleteDishTarget) return;
     setDeletingDish(true);
     try {
-      await apiFetch(`/api/vendor/menu/${deleteDishTarget.id}`, { method: 'DELETE' });
+      // Products referenced by combos need an explicit force flag — the
+      // ConfirmDeleteModal description already warns about affected combos.
+      const used = combosUsing(deleteDishTarget.id);
+      const suffix = used.length > 0 ? '?force=true' : '';
+      await apiFetch(`/api/vendor/menu/${deleteDishTarget.id}${suffix}`, { method: 'DELETE' });
       if (viewDish?.id === deleteDishTarget.id) {
         setViewDish(null);
       }
@@ -351,11 +391,14 @@ export default function VendorMenuPage() {
 
   const filtered = menuItems.filter((m) => {
     const matchCat = categoryFilter === 'all' || m.category === categoryFilter;
+    const matchType = typeFilter === 'all' || (m.productType || 'single') === typeFilter;
+    const matchUsage =
+      usageFilter === 'all' || (m.availabilityType || 'common') === usageFilter;
     const matchQ =
       !search.trim() ||
       m.name.toLowerCase().includes(search.trim().toLowerCase()) ||
       m.category.toLowerCase().includes(search.trim().toLowerCase());
-    return matchCat && matchQ;
+    return matchCat && matchType && matchUsage && matchQ;
   });
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / MENU_PAGE_SIZE));
@@ -543,6 +586,32 @@ export default function VendorMenuPage() {
                 </option>
               ))}
             </select>
+
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+              aria-label="Filter by product type"
+            >
+              <option value="all">All Products</option>
+              <option value="single">Single Products</option>
+              <option value="combo">Combo Products</option>
+            </select>
+
+            <select
+              value={usageFilter}
+              onChange={(e) => setUsageFilter(e.target.value as typeof usageFilter)}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+              aria-label="Filter by product usage"
+            >
+              <option value="all">All Usage</option>
+              <option value="common">Common Products</option>
+              <option value="combo_only">Combo Only</option>
+            </select>
+
+            <span className="text-xs text-slate-500 whitespace-nowrap">
+              {filtered.length} {filtered.length === 1 ? 'product' : 'products'}
+            </span>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -624,10 +693,35 @@ export default function VendorMenuPage() {
                       {item.category} · {DIETARY_LABELS[item.dietary]} · {item.prepTimeMins} min
                       {item.badge ? ` · Badge: ${item.badge}` : ''}
                     </p>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {item.productType === 'combo' && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold uppercase tracking-wide">
+                          Combo
+                        </span>
+                      )}
+                      {item.availabilityType === 'combo_only' && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200 text-[10px] font-bold uppercase tracking-wide">
+                          Combo Only
+                        </span>
+                      )}
+                    </div>
                     {item.productType === 'combo' && (
                       <p className="text-[11px] font-semibold text-amber-700">
                         Combo · {item.comboItems?.length || 0} items
                         {comboTotalFor(item) > 0 ? ` · Was ${cur}${comboTotalFor(item).toFixed(0)}` : ''}
+                      </p>
+                    )}
+                    {(() => {
+                      const issues = comboIssues(item);
+                      return issues.length > 0 ? (
+                        <p className="text-[11px] font-semibold text-red-600">
+                          Combo unavailable — {issues.join(', ')}
+                        </p>
+                      ) : null;
+                    })()}
+                    {combosUsing(item.id).length > 0 && (
+                      <p className="text-[11px] text-slate-500">
+                        Used in: {combosUsing(item.id).join(', ')}
                       </p>
                     )}
                     <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
@@ -779,7 +873,19 @@ export default function VendorMenuPage() {
                             />
                           </div>
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-950 truncate max-w-[220px]">{item.name}</p>
+                            <p className="font-semibold text-slate-950 truncate max-w-[220px] flex items-center gap-1.5">
+                              {item.name}
+                              {item.productType === 'combo' && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-bold uppercase tracking-wide shrink-0">
+                                  Combo
+                                </span>
+                              )}
+                              {item.availabilityType === 'combo_only' && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200 text-[9px] font-bold uppercase tracking-wide shrink-0">
+                                  Combo Only
+                                </span>
+                              )}
+                            </p>
                             <p className="text-xs text-slate-500 truncate max-w-[240px]">
                               {item.description || 'No description'}
                             </p>
@@ -925,6 +1031,33 @@ export default function VendorMenuPage() {
                   </span>
                 ))}
               </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {viewDish.productType === 'combo' ? (
+                  <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                    Combo Product
+                  </span>
+                ) : viewDish.availabilityType === 'combo_only' ? (
+                  <span className="px-2.5 py-1 rounded-md bg-violet-100 text-violet-800 border border-violet-200 text-[11px] font-semibold">
+                    Combo Only — hidden from the public menu, used inside combos
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                    Common Product — sold individually & usable in combos
+                  </span>
+                )}
+              </div>
+
+              {combosUsing(viewDish.id).length > 0 && (
+                <p className="text-[11px] text-slate-500">
+                  Used as a component in: <span className="font-semibold text-slate-700">{combosUsing(viewDish.id).join(', ')}</span>
+                </p>
+              )}
+              {comboIssues(viewDish).length > 0 && (
+                <p className="text-[11px] font-semibold text-red-600">
+                  This combo cannot be ordered until fixed — unavailable components: {comboIssues(viewDish).join(', ')}
+                </p>
+              )}
 
               <div>
                 <p className="text-xs font-semibold text-slate-700 mb-1">Description</p>
@@ -1112,6 +1245,48 @@ export default function VendorMenuPage() {
                   ))}
                 </div>
               </div>
+              {productType === 'single' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Product Usage</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        {
+                          key: 'common',
+                          label: 'Common Product',
+                          hint: 'Public menu + usable in combos',
+                        },
+                        {
+                          key: 'combo_only',
+                          label: 'Combo Only',
+                          hint: 'Hidden from menu — combo component',
+                        },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => setAvailabilityType(t.key)}
+                        className={`px-3 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                          availabilityType === t.key
+                            ? 'border-violet-700 bg-violet-700 text-white'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold">{t.label}</span>
+                        <span className={`block text-[10px] mt-0.5 ${availabilityType === t.key ? 'text-violet-200' : 'text-slate-400'}`}>
+                          {t.hint}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  {availabilityType === 'combo_only' && (
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      This product will not appear on the public menu and cannot be ordered on its own.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
@@ -1415,7 +1590,8 @@ export default function VendorMenuPage() {
                         <option value="">Select a product…</option>
                         {comboCandidates.map((m) => (
                           <option key={m.id} value={m.id}>
-                            {m.name} — {cur}
+                            {m.name}
+                            {m.availabilityType === 'combo_only' ? ' (Combo Only)' : ''} — {cur}
                             {m.price}
                           </option>
                         ))}
@@ -1444,6 +1620,15 @@ export default function VendorMenuPage() {
                       </p>
                     )}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setCreateComponentOpen(true)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Create New Product
+                  </button>
 
                   {comboItems.length > 0 && (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 space-y-1 text-xs">
@@ -1570,11 +1755,33 @@ export default function VendorMenuPage() {
         open={Boolean(deleteDishTarget)}
         title="Delete Menu Dish"
         itemName={deleteDishTarget?.name}
-        description="This dish will be permanently removed from your live digital menu and POS billing."
-        confirmLabel="Delete Dish"
+        description={
+          deleteDishTarget && combosUsing(deleteDishTarget.id).length > 0
+            ? `This product is used inside combo(s): ${combosUsing(deleteDishTarget.id).join(', ')}. Deleting it will make those combos unavailable until they are updated. This cannot be undone.`
+            : 'This dish will be permanently removed from your live digital menu and POS billing.'
+        }
+        confirmLabel={deleteDishTarget && combosUsing(deleteDishTarget.id).length > 0 ? 'Delete Anyway' : 'Delete Dish'}
         deleting={deletingDish}
         onCancel={() => setDeleteDishTarget(null)}
         onConfirm={handleConfirmDeleteDish}
+      />
+
+      {/* Inline product creator inside the combo builder */}
+      <CreateMenuItemModal
+        open={createComponentOpen}
+        onClose={() => setCreateComponentOpen(false)}
+        categories={categories}
+        currency={cur}
+        onCreated={async (item) => {
+          // Refresh the menu first so combo price/savings resolve against the
+          // newly created product's trusted server-side price.
+          await reload();
+          setComboItems((prev) =>
+            prev.some((c) => c.menuItemId === item.id)
+              ? prev
+              : [...prev, { menuItemId: item.id, qty: 1 }]
+          );
+        }}
       />
 
       {/* Delete Category Confirmation Modal */}
