@@ -14,12 +14,21 @@ Multi-tenant restaurant SaaS / POS platform. Restaurant owners get branded QR me
 
 ### Vendor (restaurant) portal — `/vendor/*`
 - Dashboard, live orders, POS billing, QR table menus, menu management
+- **Combo products** — bundle existing menu items at a combo price; components can be
+  common products or **combo components** (`availabilityType: 'combo_only'`), which are
+  hidden from the public menu/POS and can only be sold inside a combo
+- Combo builder supports creating new component products inline without leaving the page
+- Menu management filters by category, product type (single/combo), and usage
+  (regular/combo component); deleting a combo-referenced product requires confirmation
 - Customers/CRM, campaigns & notification templates, analytics, reviews & feedback
 - Staff users with custom RBAC roles
 - **Subscription & Billing** page — plan status, usage vs limits, renewal info
 
 ### Public storefront — `/r/:vendorSlug` (QR menu)
-- QR/menu browsing, cart, checkout (cash / verified online payment)
+- QR/menu browsing with All / Individual Items / Combos filters plus category, search,
+  and dietary filters; compact dish cards open a product detail sheet (description,
+  add-ons, quantity, combo contents & savings)
+- Cart, checkout (cash / verified online payment)
 - Order tracking, cancellation, post-completion rating & review
 - Reviews are only accepted for **completed orders** and stay `pending` until the vendor approves them
 
@@ -68,6 +77,10 @@ npm run dev            # tsx server.ts — serves API + Vite on http://localhost
 npx tsx scripts/test-saas-access.ts        # Phase 9 RBAC/entitlement regression (23 tests)
 npx tsx scripts/test-saas-command.ts      # Phase 10 command center (71 tests)
 npx tsx scripts/test-saas-operations.ts   # Phase 10 operations console (26 tests)
+npx tsx scripts/test-offer-redemptions.ts # Offer redemption limits & slot release (28 tests)
+npx tsx scripts/test-combo-draft.ts       # Combo order snapshots (11 tests)
+npx tsx scripts/test-combo-only.ts        # Combo-component visibility & purchase guards (20 tests)
+npx tsx scripts/test-login-branding.ts    # Login page branding config tests
 ```
 
 Test scripts sign session tokens via `signSessionToken` (`server/auth.ts`) and clean up their `test-*` documents afterwards.
@@ -87,7 +100,9 @@ server/
   saas-command.ts    Command Center aggregation (KPIs, pipeline, alerts, activity, vendor 360)
   saas-revenue.ts    Module 9.8 revenue: collected/MRR/ARR/projected (integer paise)
   saas-quotations.ts / saas-coupons.ts / saas-upgrade.ts
-  payments.ts        Payment gateway adapters
+  payments.ts        Payment gateway adapters + shared resolveOrderLines()
+                     (public checkout & POS order-line validation, combo snapshots)
+  menu-visibility.ts Combo-only component visibility rules for the public menu
   tx.ts              Mongo transactions / ambient session helpers
 src/
   pages/             Landing, public restaurant pages, admin/*, vendor/*
@@ -112,3 +127,7 @@ api/[...path].ts     Vercel serverless catch-all → Express app
 - Latest-subscription-per-vendor dedupe is shared by entitlements and revenue — keep it consistent.
 - All `/api/admin/*` routes require `requireSuperAdmin`; vendor routes enforce module entitlements + RBAC.
 - Reviews require a completed order (`orderId`), are deduplicated per order, and land as `pending`.
+- `MenuItem.availabilityType` (`'common'` default | `'combo_only'`) controls public visibility:
+  combo components are excluded from `/api/public/vendors/:slug` `menuItems` (their names/prices
+  ship separately as `comboParts` for combo display) and are rejected with HTTP 400 if ordered
+  standalone via checkout or POS. Combo components can never be nested inside other combos.

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
+import { useWebSocket } from '../../hooks/useWebSocket';
 import { Pagination } from '../../components/Pagination';
 import { ConfirmDeleteModal } from '../../components/ConfirmDeleteModal';
 import { Modal } from '../../components/Modal';
@@ -42,7 +43,7 @@ function Stars({ value }: { value: number }) {
 }
 
 export default function VendorReviewsPage() {
-  const { apiFetch, can, vendor: authVendor } = useAuth();
+  const { apiFetch, can, vendor: authVendor, user } = useAuth();
   const [reviews, setReviews] = useState<Review[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -81,6 +82,18 @@ export default function VendorReviewsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Live-sync: the server broadcasts `review:updated` to the vendor room when
+  // a customer submits a review on the public site (or any review changes).
+  // Refetch so new reviews appear without a manual reload; the shared socket
+  // falls back to polling automatically on hosts without WebSocket support.
+  const wsRooms = [
+    user?.vendorId ? `vendor:${user.vendorId}` : '',
+    authVendor?.id ? `vendor:${authVendor.id}` : '',
+  ].filter(Boolean);
+  useWebSocket(wsRooms, (evt) => {
+    if (evt.type === 'review:updated') void load();
+  });
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
