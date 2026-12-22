@@ -131,6 +131,24 @@ async function main() {
             { menuItemId: 'test-conly-secret-fries', qty: 2 },
           ],
         },
+        {
+          ...base,
+          _id: 'test-conly-plain-sauce',
+          name: 'Secret Sauce',
+          price: null, // combo component with no individual price
+          availabilityType: 'combo_only',
+        },
+        {
+          ...base,
+          _id: 'test-conly-family',
+          name: 'Family Chicken Combo',
+          price: 499,
+          productType: 'combo',
+          comboItems: [
+            { menuItemId: 'test-conly-burger', qty: 1 },
+            { menuItemId: 'test-conly-plain-sauce', qty: 2 },
+          ],
+        },
       ]);
 
       // 1. Combo-only product cannot be ordered standalone — hard 400 error,
@@ -308,6 +326,43 @@ async function main() {
         'foreign vendor product rejected at checkout',
         foreignDraft.draft === undefined && Boolean(foreignDraft.error),
         foreignDraft.error
+      );
+      // 7. Unpriced combo components: null price is preserved in the order
+      //    snapshot (never coerced to 0) and no misleading original total /
+      //    savings is produced when any component lacks a price.
+      const r7 = await computeVendorOrderDraft(vendor, {
+        customerName: 'ComboOnly Tester',
+        orderType: 'dine_in',
+        tableNumber: 'T1',
+        paymentMethod: 'cash',
+        items: [{ menuItemId: 'test-conly-family', qty: 1 }],
+      });
+      const famItem = r7.draft?.items[0];
+      assert('combo with unpriced component drafts', Boolean(r7.draft), r7.error);
+      const sauceSnap = famItem?.comboItems?.find((c) => c.name === 'Secret Sauce');
+      assert(
+        'unpriced component snapshot keeps unitPrice null',
+        sauceSnap !== undefined && sauceSnap.unitPrice === null,
+        JSON.stringify(sauceSnap)
+      );
+      assert(
+        'comboOriginalTotal omitted when a component is unpriced',
+        famItem?.comboOriginalTotal === undefined,
+        String(famItem?.comboOriginalTotal)
+      );
+
+      // 8. Fully priced combo still reports the original total.
+      const r8 = await computeVendorOrderDraft(vendor, {
+        customerName: 'ComboOnly Tester',
+        orderType: 'dine_in',
+        tableNumber: 'T1',
+        paymentMethod: 'cash',
+        items: [{ menuItemId: 'test-conly-meal', qty: 2 }],
+      });
+      assert(
+        'fully priced combo original total scales with qty',
+        r8.draft?.items[0]?.comboOriginalTotal === 620,
+        String(r8.draft?.items[0]?.comboOriginalTotal)
       );
     } finally {
       await MenuItemModel.deleteMany({ vendorId: VENDOR_ID });

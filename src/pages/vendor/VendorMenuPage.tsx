@@ -5,6 +5,7 @@ import {
   Edit3,
   Eye,
   FolderPlus,
+  Minus,
   Plus,
   Search,
   Star,
@@ -78,7 +79,7 @@ export default function VendorMenuPage() {
   const [useCustomCategory, setUseCustomCategory] = useState(false);
   const [customCategory, setCustomCategory] = useState('');
   const [description, setDescription] = useState('');
-  const [price, setPrice] = useState(250);
+  const [price, setPrice] = useState<number | null>(320);
   const [dietary, setDietary] = useState<DietaryType>('veg');
   const [dietaryTags, setDietaryTags] = useState<string[]>([]);
   const [newDietaryTag, setNewDietaryTag] = useState('');
@@ -93,7 +94,6 @@ export default function VendorMenuPage() {
   const [productType, setProductType] = useState<'single' | 'combo'>('single');
   const [availabilityType, setAvailabilityType] = useState<'common' | 'combo_only'>('common');
   const [comboItems, setComboItems] = useState<ComboComponent[]>([]);
-  const [comboPickerId, setComboPickerId] = useState('');
   const [comboSearch, setComboSearch] = useState('');
   const [createComponentOpen, setCreateComponentOpen] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -179,31 +179,77 @@ export default function VendorMenuPage() {
 
   // Combo picker: only single products from this vendor's own menu, excluding
   // the item being edited (no nested combos, enforced again server-side).
+  // Products already in the combo stay listed — clicking again adds +1 qty.
   const comboCandidates = useMemo(() => {
     const q = comboSearch.trim().toLowerCase();
     return menuItems.filter(
       (m) =>
         m.id !== editing?.id &&
         (m.productType || 'single') === 'single' &&
-        !comboItems.some((c) => c.menuItemId === m.id) &&
         (!q || m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q))
     );
-  }, [menuItems, editing?.id, comboItems, comboSearch]);
+  }, [menuItems, editing?.id, comboSearch]);
 
-  const comboOriginalTotal = useMemo(
-    () =>
-      comboItems.reduce((sum, c) => {
-        const m = menuItems.find((x) => x.id === c.menuItemId);
-        return sum + (m?.price || 0) * Math.max(1, c.qty || 1);
-      }, 0),
-    [comboItems, menuItems]
-  );
-
-  const comboTotalFor = (item: MenuItem) =>
-    (item.comboItems || []).reduce((sum, c) => {
+  // Combo component pricing: components may have no individual price (null),
+  // so totals only count priced components and track how many are unpriced.
+  const comboPriceSummary = (items: ComboComponent[]) => {
+    let knownTotal = 0;
+    let unpriced = 0;
+    for (const c of items) {
       const m = menuItems.find((x) => x.id === c.menuItemId);
-      return sum + (m?.price || 0) * Math.max(1, c.qty || 1);
-    }, 0);
+      const qty = Math.max(1, c.qty || 1);
+      if (m?.price == null) {
+        unpriced += 1;
+      } else {
+        knownTotal += m.price * qty;
+      }
+    }
+    return { knownTotal, unpriced, allPriced: unpriced === 0 && items.length > 0 };
+  };
+
+  const comboSummary = useMemo(() => comboPriceSummary(comboItems), [comboItems, menuItems]);
+
+  const comboSummaryFor = (item: MenuItem) => comboPriceSummary(item.comboItems || []);
+
+  // Add an existing product to the combo — duplicates merge by +1 qty (max 20).
+  const addComboComponent = (menuItemId: string) => {
+    setComboItems((prev) =>
+      prev.some((c) => c.menuItemId === menuItemId)
+        ? prev.map((c) =>
+            c.menuItemId === menuItemId ? { ...c, qty: Math.min(20, c.qty + 1) } : c
+          )
+        : [...prev, { menuItemId, qty: 1 }]
+    );
+  };
+
+  const setComboComponentQty = (menuItemId: string, qty: number) => {
+    setComboItems((prev) =>
+      prev.map((c) =>
+        c.menuItemId === menuItemId ? { ...c, qty: Math.max(1, Math.min(20, qty)) } : c
+      )
+    );
+  };
+
+  // Combo components may carry an optional individual price. Editing it here
+  // updates the component product itself (only allowed for combo_only items —
+  // common products keep their menu price).
+  const updateComponentPrice = async (menuItemId: string, raw: string) => {
+    const trimmed = raw.trim();
+    const value = trimmed === '' ? null : Number(trimmed);
+    if (value !== null && (!Number.isFinite(value) || value < 0)) {
+      setSaveError('Enter a valid price or leave it empty.');
+      return;
+    }
+    try {
+      await apiFetch(`/api/vendor/menu/${menuItemId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ price: value }),
+      });
+      await reload();
+    } catch (err) {
+      setSaveError((err as Error).message || 'Could not update the component price.');
+    }
+  };
 
   // Names of combo products that reference a given menu item as a component.
   const combosUsing = (itemId: string): string[] =>
@@ -255,7 +301,6 @@ export default function VendorMenuPage() {
     setProductType('single');
     setAvailabilityType('common');
     setComboItems([]);
-    setComboPickerId('');
     setComboSearch('');
     setDrawerOpen(true);
   };
@@ -283,7 +328,6 @@ export default function VendorMenuPage() {
     setProductType(item.productType || 'single');
     setAvailabilityType(item.availabilityType || 'common');
     setComboItems((item.comboItems || []).map((c) => ({ ...c })));
-    setComboPickerId('');
     setComboSearch('');
     setDrawerOpen(true);
   };
@@ -296,6 +340,11 @@ export default function VendorMenuPage() {
       setSaveError('A combo product needs at least one component item.');
       return;
     }
+    const priceRequired = productType === 'combo' || availabilityType === 'common';
+    if (priceRequired && (price == null || !Number.isFinite(price) || price < 0)) {
+      setSaveError('A selling price is required for this product type.');
+      return;
+    }
     setSaveError('');
     setSaving(true);
     try {
@@ -303,7 +352,7 @@ export default function VendorMenuPage() {
         name,
         category: finalCategory,
         description,
-        price: Number(price),
+        price,
         dietary,
         dietaryTags,
         prepTimeMins: Number(prepTimeMins),
@@ -685,8 +734,7 @@ export default function VendorMenuPage() {
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="font-display font-bold text-slate-950 text-base">{item.name}</h3>
                       <span className="font-mono font-bold text-slate-950 text-sm shrink-0 tabular-nums">
-                        {cur}
-                        {item.price}
+                        {item.price == null ? '—' : `${cur}${item.price}`}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500">
@@ -708,7 +756,9 @@ export default function VendorMenuPage() {
                     {item.productType === 'combo' && (
                       <p className="text-[11px] font-semibold text-amber-700">
                         Combo · {item.comboItems?.length || 0} items
-                        {comboTotalFor(item) > 0 ? ` · Was ${cur}${comboTotalFor(item).toFixed(0)}` : ''}
+                        {comboSummaryFor(item).allPriced
+                          ? ` · Was ${cur}${comboSummaryFor(item).knownTotal.toFixed(0)}`
+                          : ''}
                       </p>
                     )}
                     {(() => {
@@ -901,8 +951,7 @@ export default function VendorMenuPage() {
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-slate-600">{item.prepTimeMins} min</td>
                       <td className="py-3 px-4 font-mono font-bold text-slate-950 tabular-nums">
-                        {cur}
-                        {item.price}
+                        {item.price == null ? '—' : `${cur}${item.price}`}
                       </td>
                       <td className="py-3 px-4">
                         <button
@@ -1009,8 +1058,7 @@ export default function VendorMenuPage() {
                   <h2 className="font-display text-xl font-bold text-slate-950 mt-0.5">{viewDish.name}</h2>
                 </div>
                 <span className="font-mono text-xl font-bold text-slate-950 tabular-nums shrink-0">
-                  {cur}
-                  {viewDish.price}
+                  {viewDish.price == null ? '—' : `${cur}${viewDish.price}`}
                 </span>
               </div>
 
@@ -1080,17 +1128,18 @@ export default function VendorMenuPage() {
                           {m?.name || 'Unknown item'}
                         </span>
                         <span className="font-mono text-slate-500">
-                          {cur}
-                          {((m?.price || 0) * c.qty).toFixed(0)}
+                          {m?.price != null ? `${cur}${(m.price * c.qty).toFixed(0)}` : 'No price'}
                         </span>
                       </div>
                     );
                   })}
-                  {comboTotalFor(viewDish) > viewDish.price && (
+                  {comboSummaryFor(viewDish).allPriced &&
+                    viewDish.price != null &&
+                    comboSummaryFor(viewDish).knownTotal > viewDish.price && (
                     <p className="text-[11px] font-semibold text-emerald-700 pt-1">
                       Combo price {cur}
                       {viewDish.price} — customer saves {cur}
-                      {(comboTotalFor(viewDish) - viewDish.price).toFixed(0)} vs buying separately.
+                      {(comboSummaryFor(viewDish).knownTotal - viewDish.price).toFixed(0)} vs buying separately.
                     </p>
                   )}
                 </div>
@@ -1323,13 +1372,25 @@ export default function VendorMenuPage() {
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Price ({cur})</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Price ({cur})
+                    {productType === 'single' && availabilityType === 'combo_only' && (
+                      <span className="text-slate-400 font-normal"> — optional</span>
+                    )}
+                  </label>
                   <input
                     type="number"
                     min={0}
-                    required
-                    value={price}
-                    onChange={(e) => setPrice(Number(e.target.value) || 0)}
+                    required={productType === 'combo' || availabilityType === 'common'}
+                    value={price ?? ''}
+                    onChange={(e) =>
+                      setPrice(e.target.value === '' ? null : Number(e.target.value))
+                    }
+                    placeholder={
+                      productType === 'single' && availabilityType === 'combo_only'
+                        ? 'No individual price'
+                        : undefined
+                    }
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
                   />
                 </div>
@@ -1521,45 +1582,79 @@ export default function VendorMenuPage() {
                     </span>
                   </div>
 
+                  {/* Component list */}
                   {comboItems.length > 0 && (
                     <div className="space-y-1.5">
                       {comboItems.map((c) => {
                         const m = menuItems.find((x) => x.id === c.menuItemId);
+                        const isComboComponent = m?.availabilityType === 'combo_only';
+                        const inComboQty = c.qty;
                         return (
                           <div
                             key={c.menuItemId}
-                            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50"
+                            className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50"
                           >
-                            <span className="flex-1 min-w-0 text-xs font-medium text-slate-800 truncate">
-                              {m?.name || 'Unknown item'}
-                            </span>
-                            <span className="font-mono text-[10px] text-slate-400 shrink-0">
-                              {cur}
-                              {m?.price ?? 0} each
-                            </span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={20}
-                              value={c.qty}
-                              onChange={(e) =>
-                                setComboItems((prev) =>
-                                  prev.map((x) =>
-                                    x.menuItemId === c.menuItemId
-                                      ? { ...x, qty: Math.max(1, Math.min(20, Math.floor(Number(e.target.value) || 1))) }
-                                      : x
-                                  )
-                                )
-                              }
-                              className="w-14 px-2 py-1 rounded border border-slate-300 text-xs font-mono text-center"
-                              aria-label={`Quantity of ${m?.name || 'item'}`}
-                            />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-medium text-slate-800 truncate">
+                                {m?.name || 'Unknown item'}
+                              </p>
+                              <p className="text-[10px] text-slate-400 truncate">
+                                {m ? `${m.category} · ${DIETARY_LABELS[m.dietary]}` : ''}
+                                {isComboComponent ? ' · Combo Component' : ''}
+                              </p>
+                            </div>
+                            {/* Qty stepper */}
+                            <div className="inline-flex items-center rounded-md border border-slate-300 bg-white shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setComboComponentQty(c.menuItemId, inComboQty - 1)}
+                                disabled={inComboQty <= 1}
+                                className="w-6 h-6 flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                                aria-label={`Decrease quantity of ${m?.name || 'item'}`}
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="w-7 text-center text-xs font-mono font-semibold text-slate-800">
+                                {inComboQty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setComboComponentQty(c.menuItemId, inComboQty + 1)}
+                                disabled={inComboQty >= 20}
+                                className="w-6 h-6 flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                                aria-label={`Increase quantity of ${m?.name || 'item'}`}
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                            {/* Individual price — editable only for combo components */}
+                            {isComboComponent ? (
+                              <input
+                                type="number"
+                                min={0}
+                                key={`${c.menuItemId}-${m?.price ?? 'none'}`}
+                                defaultValue={m?.price ?? ''}
+                                onBlur={(e) => {
+                                  const next = e.target.value.trim();
+                                  const current = m?.price == null ? '' : String(m.price);
+                                  if (next !== current) void updateComponentPrice(c.menuItemId, next);
+                                }}
+                                placeholder="No price"
+                                className="w-16 px-1.5 py-1 rounded border border-slate-300 text-[11px] font-mono text-center bg-white"
+                                aria-label={`Individual price for ${m?.name || 'item'} (optional)`}
+                                title="Individual price (optional) — used for combo value display"
+                              />
+                            ) : (
+                              <span className="font-mono text-[10px] text-slate-400 shrink-0 w-14 text-right">
+                                {m?.price != null ? `${cur}${m.price}` : 'No price'}
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
                                 setComboItems((prev) => prev.filter((x) => x.menuItemId !== c.menuItemId))
                               }
-                              className="p-1 text-red-600 cursor-pointer"
+                              className="p-1 text-red-600 cursor-pointer shrink-0"
                               aria-label={`Remove ${m?.name || 'item'} from combo`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1570,6 +1665,7 @@ export default function VendorMenuPage() {
                     </div>
                   )}
 
+                  {/* Add existing product — searchable click-to-add list */}
                   <div className="space-y-2">
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
@@ -1577,83 +1673,113 @@ export default function VendorMenuPage() {
                         type="text"
                         value={comboSearch}
                         onChange={(e) => setComboSearch(e.target.value)}
-                        placeholder="Search menu items to add..."
+                        placeholder="Search products to add..."
                         className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 text-xs"
                       />
                     </div>
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={comboPickerId}
-                        onChange={(e) => setComboPickerId(e.target.value)}
-                        className="flex-1 min-w-0 px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs"
-                      >
-                        <option value="">Select a product…</option>
-                        {comboCandidates.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                            {m.availabilityType === 'combo_only' ? ' (Combo Component)' : ''} — {cur}
-                            {m.price}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={!comboPickerId}
-                        onClick={() => {
-                          if (!comboPickerId) return;
-                          setComboItems((prev) =>
-                            prev.some((c) => c.menuItemId === comboPickerId)
-                              ? prev
-                              : [...prev, { menuItemId: comboPickerId, qty: 1 }]
+                    {comboCandidates.length > 0 ? (
+                      <div className="rounded-lg border border-slate-200 divide-y divide-slate-100 max-h-44 overflow-y-auto">
+                        {comboCandidates.slice(0, 8).map((m) => {
+                          const alreadyQty = comboItems.find((c) => c.menuItemId === m.id)?.qty;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => addComboComponent(m.id)}
+                              className="w-full flex items-center gap-2 px-2.5 py-2 text-left hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span className="flex-1 min-w-0">
+                                <span className="block text-xs font-medium text-slate-800 truncate">
+                                  {m.name}
+                                </span>
+                                <span className="block text-[10px] text-slate-400 truncate">
+                                  {m.category} · {DIETARY_LABELS[m.dietary]}
+                                  {m.availabilityType === 'combo_only' ? ' · Combo Component' : ''}
+                                </span>
+                              </span>
+                              {alreadyQty ? (
+                                <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
+                                  In combo ×{alreadyQty}
+                                </span>
+                              ) : null}
+                              <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                {m.price != null ? `${cur}${m.price}` : 'No price'}
+                              </span>
+                            </button>
                           );
-                          setComboPickerId('');
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Add
-                      </button>
-                    </div>
-                    {comboCandidates.length === 0 && (
-                      <p className="text-[10px] text-slate-400">
-                        No more single products available — create menu items first.
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-slate-400 px-1">
+                        {comboSearch.trim()
+                          ? 'No matching products.'
+                          : 'No single products available — create one below.'}
                       </p>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setCreateComponentOpen(true)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Create New Product
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setCreateComponentOpen(true)}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Create New Product
-                  </button>
-
+                  {/* Live price summary */}
                   {comboItems.length > 0 && (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 space-y-1 text-xs">
-                      <div className="flex justify-between text-slate-600">
-                        <span>Items total (individual prices)</span>
-                        <span className="font-mono font-semibold text-slate-900">
-                          {cur}
-                          {comboOriginalTotal.toFixed(0)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Combo selling price</span>
-                        <span className="font-mono font-semibold text-slate-900">
-                          {cur}
-                          {Number(price) || 0}
-                        </span>
-                      </div>
-                      {comboOriginalTotal > (Number(price) || 0) && (
-                        <div className="flex justify-between text-emerald-700 font-semibold">
-                          <span>Customer saves</span>
-                          <span className="font-mono">
-                            {cur}
-                            {(comboOriginalTotal - (Number(price) || 0)).toFixed(0)}
-                          </span>
-                        </div>
+                      {comboSummary.allPriced ? (
+                        <>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Items total (individual prices)</span>
+                            <span className="font-mono font-semibold text-slate-900">
+                              {cur}
+                              {comboSummary.knownTotal.toFixed(0)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Combo selling price</span>
+                            <span className="font-mono font-semibold text-slate-900">
+                              {price != null ? `${cur}${price}` : '—'}
+                            </span>
+                          </div>
+                          {price != null && comboSummary.knownTotal > price && (
+                            <div className="flex justify-between text-emerald-700 font-semibold">
+                              <span>Customer saves</span>
+                              <span className="font-mono">
+                                {cur}
+                                {(comboSummary.knownTotal - price).toFixed(0)}
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {comboSummary.knownTotal > 0 && (
+                            <div className="flex justify-between text-slate-600">
+                              <span>Known items subtotal</span>
+                              <span className="font-mono font-semibold text-slate-900">
+                                {cur}
+                                {comboSummary.knownTotal.toFixed(0)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between text-slate-600">
+                            <span>Combo selling price</span>
+                            <span className="font-mono font-semibold text-slate-900">
+                              {price != null ? `${cur}${price}` : '—'}
+                            </span>
+                          </div>
+                          {comboSummary.unpriced > 0 && (
+                            <p className="text-[10px] text-slate-400 pt-0.5">
+                              {comboSummary.unpriced} component
+                              {comboSummary.unpriced > 1 ? 's have' : ' has'} no individual price —
+                              the full items value can't be shown.
+                            </p>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -1772,6 +1898,7 @@ export default function VendorMenuPage() {
         onClose={() => setCreateComponentOpen(false)}
         categories={categories}
         currency={cur}
+        defaultCategory={useCustomCategory ? customCategory : category}
         onCreated={async (item) => {
           // Refresh the menu first so combo price/savings resolve against the
           // newly created product's trusted server-side price.

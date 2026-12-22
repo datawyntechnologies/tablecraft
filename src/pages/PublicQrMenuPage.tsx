@@ -69,7 +69,7 @@ interface PublicTableOption {
  *  that are intentionally absent from the public `menuItems` list. */
 interface ComboPartInfo {
   name: string;
-  price: number;
+  price: number | null;
   available: boolean;
 }
 
@@ -498,7 +498,7 @@ export default function PublicQrMenuPage() {
           menuItemId: c.menuItemId,
           name: m?.name || p?.name || 'Item',
           qty: c.qty,
-          unitPrice: m?.price ?? p?.price ?? 0,
+          unitPrice: m?.price ?? p?.price ?? null,
         };
       }),
     [menuItems, comboParts]
@@ -509,7 +509,10 @@ export default function PublicQrMenuPage() {
       if ((dish.productType || 'single') !== 'combo') return null;
       const parts = comboComponentsFor(dish);
       if (parts.length === 0) return null;
-      const original = parts.reduce((s, p) => s + p.unitPrice * p.qty, 0);
+      // "Original" value is only shown when every component has an individual
+      // price — otherwise we must not display misleading savings.
+      const allPriced = parts.every((p) => p.unitPrice != null);
+      const original = allPriced ? parts.reduce((s, p) => s + (p.unitPrice ?? 0) * p.qty, 0) : null;
       // A combo is only orderable while every component is still on the menu
       // and available — mirrors the server-side snapshot validation.
       const unavailable = (dish.comboItems || []).some((c) => {
@@ -520,7 +523,12 @@ export default function PublicQrMenuPage() {
         const p = comboParts[c.menuItemId];
         return !p || p.available === false;
       });
-      return { parts, original, savings: Math.max(0, original - dish.price), unavailable };
+      return {
+        parts,
+        original,
+        savings: original != null ? Math.max(0, original - (dish.price ?? 0)) : 0,
+        unavailable,
+      };
     },
     [comboComponentsFor, menuItems, comboParts]
   );
@@ -666,7 +674,7 @@ export default function PublicQrMenuPage() {
 
   const cartCount = cart.reduce((s, c) => s + c.qty, 0);
   const cartSubtotal = cart.reduce(
-    (s, c) => s + (c.dish.price + c.modifiers.reduce((ms, m) => ms + m.price, 0)) * c.qty,
+    (s, c) => s + ((c.dish.price ?? 0) + c.modifiers.reduce((ms, m) => ms + m.price, 0)) * c.qty,
     0
   );
 
@@ -989,7 +997,7 @@ export default function PublicQrMenuPage() {
           description: m.description,
           offers: {
             '@type': 'Offer',
-            price: String(m.price),
+            price: String(m.price ?? ''),
             priceCurrency: currencyCode,
           },
         })),
@@ -1958,7 +1966,7 @@ export default function PublicQrMenuPage() {
                           {cur}
                           {dish.price}
                         </span>
-                        {combo && combo.savings > 0 && (
+                        {combo && combo.savings > 0 && combo.original != null && (
                           <p className="text-[10px] sm:text-[11px] text-stone-400 leading-none mt-0.5">
                             <span className="line-through">{cur}{combo.original.toFixed(0)}</span>{' '}
                             <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
@@ -2179,7 +2187,7 @@ export default function PublicQrMenuPage() {
                 <>
                   <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
                     {cart.map((item) => {
-                      const unit = item.dish.price + item.modifiers.reduce((s, m) => s + m.price, 0);
+                      const unit = (item.dish.price ?? 0) + item.modifiers.reduce((s, m) => s + m.price, 0);
                       return (
                         <div key={item.key} className="flex items-center justify-between gap-2.5">
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -2672,7 +2680,7 @@ export default function PublicQrMenuPage() {
               {/* Cart Item Rows with Thumbnail, Steppers & Trash Icon */}
               <div className="space-y-3">
                 {cart.map((item) => {
-                  const unit = item.dish.price + item.modifiers.reduce((s, m) => s + m.price, 0);
+                  const unit = (item.dish.price ?? 0) + item.modifiers.reduce((s, m) => s + m.price, 0);
                   const extrasOpen = expandedCartKey === item.key;
                   return (
                     <div

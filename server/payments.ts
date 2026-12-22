@@ -246,13 +246,14 @@ export function resolveOrderLines(
       .map((mid) => dish.modifiers.find((m) => m.id === mid))
       .filter((m): m is NonNullable<typeof m> => Boolean(m))
       .map((m) => ({ name: m.name, price: m.price }));
-    const unitWithMods = dish.price + mods.reduce((s, m) => s + m.price, 0);
+    const unitWithMods = (dish.price ?? 0) + mods.reduce((s, m) => s + m.price, 0);
 
     let comboItems: OrderComboComponent[] | undefined;
     let comboOriginalTotal: number | undefined;
     if ((dish.productType || 'single') === 'combo' && Array.isArray(dish.comboItems) && dish.comboItems.length) {
       const snapshot: OrderComboComponent[] = [];
       let perComboOriginal = 0;
+      let allComponentsPriced = true;
       let comboValid = true;
       for (const comp of dish.comboItems) {
         const component = menuMap.get(comp.menuItemId);
@@ -265,20 +266,26 @@ export function resolveOrderLines(
           menuItemId: component.id,
           name: component.name,
           qty: compQtyRaw * qty,
-          unitPrice: component.price,
+          unitPrice: component.price ?? null,
         });
-        perComboOriginal += component.price * compQtyRaw;
+        if (component.price == null) {
+          allComponentsPriced = false;
+        } else {
+          perComboOriginal += component.price * compQtyRaw;
+        }
       }
       if (!comboValid || snapshot.length === 0) continue;
       comboItems = snapshot;
-      comboOriginalTotal = Number((perComboOriginal * qty).toFixed(2));
+      // "Original total" is only meaningful when every component has an
+      // individual price — otherwise we must not show misleading savings.
+      comboOriginalTotal = allComponentsPriced ? Number((perComboOriginal * qty).toFixed(2)) : undefined;
     }
 
     resolvedItems.push({
       menuItemId: dish.id,
       name: dish.name,
       qty,
-      unitPrice: dish.price,
+      unitPrice: dish.price ?? 0,
       modifiers: mods,
       lineTotal: Number((unitWithMods * qty).toFixed(2)),
       notes: line.notes?.trim() || undefined,

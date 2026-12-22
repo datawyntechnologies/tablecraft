@@ -16,7 +16,8 @@ export function toPublicMenuItems(all: MenuItem[]): MenuItem[] {
 
 export interface PublicComboPart {
   name: string;
-  price: number;
+  /** Individual price — `null` when the component has no individual price. */
+  price: number | null;
   available: boolean;
 }
 

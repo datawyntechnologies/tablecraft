@@ -2032,8 +2032,25 @@ function configureApp(app: express.Express): void {
   app.post('/api/vendor/menu', requireVendorPermission('menu', 'create', 'menu'), planLimitGuard('menu_items'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const body = req.body as Partial<MenuItem>;
-    if (!body.name?.trim() || !body.category?.trim() || typeof body.price !== 'number') {
-      res.status(400).json({ error: 'Dish name, category, and numeric price are required.' });
+    // Combo-only components are always single products — they exist solely
+    // to be bundled inside combos and never sell standalone.
+    const nextProductType =
+      body.productType === 'combo' && body.availabilityType !== 'combo_only' ? 'combo' : 'single';
+    const nextAvailabilityType = body.availabilityType === 'combo_only' ? 'combo_only' : 'common';
+    // The individual price is mandatory for anything sold standalone
+    // (combos + common products) but optional for combo-only components.
+    const priceRequired = nextProductType === 'combo' || nextAvailabilityType === 'common';
+    const priceProvided = typeof body.price === 'number' && Number.isFinite(body.price);
+    if (!body.name?.trim() || !body.category?.trim() || (priceRequired && !priceProvided)) {
+      res.status(400).json({
+        error: priceRequired
+          ? 'Dish name, category, and numeric price are required.'
+          : 'Dish name and category are required.',
+      });
+      return;
+    }
+    if (body.price !== undefined && body.price !== null && !priceProvided) {
+      res.status(400).json({ error: 'Price must be a valid number.' });
       return;
     }
     if (!isSafeImageUrl(body.imageUrl)) {
@@ -2047,7 +2064,7 @@ function configureApp(app: express.Express): void {
       name: body.name.trim(),
       description: body.description?.trim() || '',
       category: body.category.trim(),
-      price: Math.max(0, Number(body.price)),
+      price: priceProvided ? Math.max(0, Number(body.price)) : null,
       dietary: (['veg', 'non_veg', 'vegan', 'gluten_free'].includes(body.dietary || '')
         ? body.dietary
         : 'veg') as DietaryType,
@@ -2067,10 +2084,8 @@ function configureApp(app: express.Express): void {
       rating: sanitizeDishRating(body.rating),
       review: sanitizeReviewText(body.review),
       badge: typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined,
-      // Combo-only components are always single products — they exist solely
-      // to be bundled inside combos and never sell standalone.
-      productType: body.productType === 'combo' && body.availabilityType !== 'combo_only' ? 'combo' : 'single',
-      availabilityType: body.availabilityType === 'combo_only' ? 'combo_only' : 'common',
+      productType: nextProductType,
+      availabilityType: nextAvailabilityType,
       comboItems: [],
     };
     if (item.productType === 'combo') {
@@ -2161,12 +2176,42 @@ function configureApp(app: express.Express): void {
       return;
     }
 
+    const nextAvailabilityType =
+      effectiveType === 'combo'
+        ? 'common'
+        : body.availabilityType !== undefined
+          ? body.availabilityType === 'combo_only'
+            ? 'combo_only'
+            : 'common'
+          : existing.availabilityType || 'common';
+
+    // Price: required for combos and common products; optional (nullable)
+    // only for combo-only components. `null` explicitly clears the price.
+    let nextPrice = existing.price ?? null;
+    if (body.price === null) {
+      if (effectiveType === 'combo' || nextAvailabilityType !== 'combo_only') {
+        res.status(400).json({ error: 'Individual price can only be cleared for combo components.' });
+        return;
+      }
+      nextPrice = null;
+    } else if (body.price !== undefined) {
+      if (typeof body.price !== 'number' || !Number.isFinite(body.price)) {
+        res.status(400).json({ error: 'Price must be a valid number.' });
+        return;
+      }
+      nextPrice = Math.max(0, body.price);
+    }
+    if ((effectiveType === 'combo' || nextAvailabilityType === 'common') && nextPrice == null) {
+      res.status(400).json({ error: 'A price is required for products sold on the menu.' });
+      return;
+    }
+
     const updated = await updateMenuItem(vendorId, req.params.itemId, (m) => ({
       ...m,
       name: body.name?.trim() || m.name,
       description: body.description !== undefined ? body.description.trim() : m.description,
       category: body.category?.trim() || m.category,
-      price: typeof body.price === 'number' ? Math.max(0, body.price) : m.price,
+      price: nextPrice,
       dietary: (body.dietary as DietaryType) || m.dietary,
       dietaryTags:
         body.dietaryTags !== undefined ? sanitizeDietaryTags(body.dietaryTags) : m.dietaryTags || [],
@@ -2184,14 +2229,7 @@ function configureApp(app: express.Express): void {
       review: body.review !== undefined ? sanitizeReviewText(body.review) : m.review,
       badge: body.badge !== undefined ? (typeof body.badge === 'string' ? body.badge.trim().slice(0, 30) || undefined : undefined) : m.badge,
       productType: effectiveType,
-      availabilityType:
-        effectiveType === 'combo'
-          ? 'common'
-          : body.availabilityType !== undefined
-            ? body.availabilityType === 'combo_only'
-              ? 'combo_only'
-              : 'common'
-            : m.availabilityType || 'common',
+      availabilityType: nextAvailabilityType,
       comboItems: nextComboItems,
     }));
     if (!updated) {

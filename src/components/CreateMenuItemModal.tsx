@@ -13,12 +13,15 @@ interface CreateMenuItemModalProps {
   onCreated: (item: MenuItem) => void | Promise<void>;
   categories: string[];
   currency: string;
+  /** Category pre-selected for the new component (e.g. the combo's category). */
+  defaultCategory?: string;
 }
 
 /**
- * Inline product creator used inside the combo builder. Creates a real
- * MenuItem via POST /api/vendor/menu — either a Combo Component or a
- * Common product that also appears on the public menu.
+ * Inline product creator used inside the combo builder. Always creates a
+ * Combo Component (`availabilityType: 'combo_only'`) via POST /api/vendor/menu
+ * — hidden from the public menu and only sellable inside combos. The
+ * individual price is optional; the product is added to the combo on success.
  */
 export function CreateMenuItemModal({
   open,
@@ -26,12 +29,13 @@ export function CreateMenuItemModal({
   onCreated,
   categories,
   currency,
+  defaultCategory,
 }: CreateMenuItemModalProps) {
   const { apiFetch } = useAuth();
   const reduceMotion = useReducedMotion();
 
   const [name, setName] = useState('');
-  const [price, setPrice] = useState<number>(0);
+  const [priceInput, setPriceInput] = useState('');
   const [category, setCategory] = useState('');
   const [useCustomCategory, setUseCustomCategory] = useState(false);
   const [customCategory, setCustomCategory] = useState('');
@@ -40,8 +44,6 @@ export function CreateMenuItemModal({
   const [description, setDescription] = useState('');
   const [dietaryTagsInput, setDietaryTagsInput] = useState('');
   const [imageUrl, setImageUrl] = useState('');
-  const [available, setAvailable] = useState(true);
-  const [availabilityType, setAvailabilityType] = useState<'common' | 'combo_only'>('combo_only');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -58,17 +60,18 @@ export function CreateMenuItemModal({
   useEffect(() => {
     if (!open) return;
     setName('');
-    setPrice(0);
-    setCategory(categories[0] || '');
-    setUseCustomCategory(categories.length === 0);
+    setPriceInput('');
+    const inherited = defaultCategory && categories.some((c) => c.toLowerCase() === defaultCategory.toLowerCase())
+      ? categories.find((c) => c.toLowerCase() === defaultCategory.toLowerCase())!
+      : categories[0] || '';
+    setCategory(inherited);
+    setUseCustomCategory(!inherited && categories.length === 0);
     setCustomCategory('');
     setDietary('veg');
     setPrepTimeMins(10);
     setDescription('');
     setDietaryTagsInput('');
     setImageUrl('');
-    setAvailable(true);
-    setAvailabilityType('combo_only');
     setError('');
     setSaving(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,8 +88,10 @@ export function CreateMenuItemModal({
       setError('Please choose or enter a category.');
       return;
     }
-    if (!Number.isFinite(price) || price < 0) {
-      setError('Enter a valid price.');
+    const trimmedPrice = priceInput.trim();
+    const priceNum = trimmedPrice === '' ? null : Number(trimmedPrice);
+    if (priceNum !== null && (!Number.isFinite(priceNum) || priceNum < 0)) {
+      setError('Enter a valid price or leave it empty.');
       return;
     }
     setError('');
@@ -103,14 +108,14 @@ export function CreateMenuItemModal({
           name: name.trim(),
           category: finalCategory,
           description: description.trim(),
-          price: Number(price),
+          price: priceNum,
           dietary,
           dietaryTags,
           prepTimeMins: Math.max(1, Number(prepTimeMins) || 10),
           imageUrl: imageUrl.trim(),
-          available,
+          available: true,
           productType: 'single',
-          availabilityType,
+          availabilityType: 'combo_only',
           modifiers: [],
           comboItems: [],
         }),
@@ -193,13 +198,16 @@ export function CreateMenuItemModal({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className={labelCls}>Price ({currency}) *</label>
+                  <label className={labelCls}>
+                    Individual Price ({currency}){' '}
+                    <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
                   <input
                     type="number"
                     min={0}
-                    required
-                    value={price}
-                    onChange={(e) => setPrice(Number(e.target.value) || 0)}
+                    value={priceInput}
+                    onChange={(e) => setPriceInput(e.target.value)}
+                    placeholder="e.g., 149 — or leave empty"
                     className={`${inputCls} font-mono`}
                   />
                 </div>
@@ -300,53 +308,10 @@ export function CreateMenuItemModal({
                 />
               </div>
 
-              <div>
-                <label className={labelCls}>Product Usage Type *</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      {
-                        key: 'combo_only',
-                        label: 'Combo Component',
-                        hint: 'Only usable inside combos',
-                      },
-                      {
-                        key: 'common',
-                        label: 'Regular Product',
-                        hint: 'Public menu + combos',
-                      },
-                    ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.key}
-                      type="button"
-                      onClick={() => setAvailabilityType(t.key)}
-                      className={`px-3 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
-                        availabilityType === t.key
-                          ? 'border-violet-700 bg-violet-700 text-white'
-                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <span className="block text-xs font-semibold">{t.label}</span>
-                      <span
-                        className={`block text-[10px] mt-0.5 ${availabilityType === t.key ? 'text-violet-200' : 'text-slate-400'}`}
-                      >
-                        {t.hint}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={available}
-                  onChange={(e) => setAvailable(e.target.checked)}
-                  className="w-4 h-4 accent-slate-900"
-                />
-                Available for ordering
-              </label>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Saved as a <span className="font-semibold text-violet-700">Combo Component</span> — it
+                won't appear on the public menu or be sold on its own.
+              </p>
 
               {error && (
                 <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">

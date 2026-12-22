@@ -8,7 +8,8 @@ const EASE = [0.16, 1, 0.3, 1] as const;
 
 export interface PublicComboInfo {
   parts: OrderComboComponent[];
-  original: number;
+  /** Sum of component prices — `null` when any component is unpriced. */
+  original: number | null;
   savings: number;
   unavailable: boolean;
 }
@@ -84,7 +85,7 @@ export function PublicProductModal({
     () => selectedMods.reduce((s, m) => s + m.price, 0),
     [selectedMods]
   );
-  const lineTotal = dish ? (dish.price + modsTotal) * qty : 0;
+  const lineTotal = dish ? ((dish.price ?? 0) + modsTotal) * qty : 0;
 
   const toggleMod = (mod: MenuModifier) => {
     setSelectedMods((prev) =>
@@ -159,10 +160,9 @@ export function PublicProductModal({
                 </div>
                 <div className="text-right shrink-0">
                   <span className="font-display font-bold text-lg text-stone-950 dark:text-white tabular-nums">
-                    {currency}
-                    {dish.price}
+                    {dish.price == null ? '—' : `${currency}${dish.price}`}
                   </span>
-                  {combo && combo.savings > 0 && (
+                  {combo && combo.savings > 0 && combo.original != null && (
                     <p className="text-[11px] text-stone-400 leading-none mt-0.5">
                       <span className="line-through">
                         {currency}
@@ -256,25 +256,25 @@ export function PublicProductModal({
                           <span className="truncate">{p.name}</span>
                         </span>
                         <span className="font-mono text-xs text-stone-500 dark:text-stone-400 tabular-nums shrink-0">
-                          {currency}
-                          {(p.unitPrice * p.qty).toFixed(0)}
+                          {p.unitPrice == null ? '—' : `${currency}${(p.unitPrice * p.qty).toFixed(0)}`}
                         </span>
                       </li>
                     ))}
                   </ul>
                   <div className="pt-2 border-t border-amber-200/70 dark:border-amber-900/60 space-y-1 text-xs">
-                    <div className="flex justify-between text-stone-600 dark:text-stone-300">
-                      <span>Items total</span>
-                      <span className="font-mono font-semibold">
-                        {currency}
-                        {combo.original.toFixed(0)}
-                      </span>
-                    </div>
+                    {combo.original != null && (
+                      <div className="flex justify-between text-stone-600 dark:text-stone-300">
+                        <span>Items total</span>
+                        <span className="font-mono font-semibold">
+                          {currency}
+                          {combo.original.toFixed(0)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-stone-600 dark:text-stone-300">
                       <span>Combo price</span>
                       <span className="font-mono font-semibold">
-                        {currency}
-                        {dish.price}
+                        {dish.price == null ? '—' : `${currency}${dish.price}`}
                       </span>
                     </div>
                     {combo.savings > 0 && (

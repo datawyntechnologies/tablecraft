@@ -364,7 +364,12 @@ export interface MenuItem {
   name: string;
   description: string;
   category: string;
-  price: number;
+  /**
+   * Individual selling price. `null` means "no individual price" — only
+   * allowed for `availabilityType: 'combo_only'` components, which are never
+   * sold standalone. Combos and common products always have a numeric price.
+   */
+  price: number | null;
   dietary: DietaryType;
   dietaryTags?: string[];
   imageUrl: string;
@@ -396,7 +401,8 @@ export interface OrderComboComponent {
   menuItemId: string;
   name: string;
   qty: number;
-  unitPrice: number;
+  /** Component's individual price at order time — `null` when unpriced. */
+  unitPrice: number | null;
 }
 
 export interface OrderItem {

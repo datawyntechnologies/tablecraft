@@ -17,10 +17,14 @@ Multi-tenant restaurant SaaS / POS platform. Restaurant owners get branded QR me
 - **Combo products** — bundle existing menu items at a combo price; components can be
   common products or **combo components** (`availabilityType: 'combo_only'`), which are
   hidden from the public menu/POS and can only be sold inside a combo
-- Combo builder supports creating new component products inline without leaving the page
+- Combo builder supports creating new component products inline without leaving the page;
+  component individual prices are optional (`price: null`) — only the combo selling price
+  is required, and savings are only shown when every component is priced
 - Menu management filters by category, product type (single/combo), and usage
   (regular/combo component); deleting a combo-referenced product requires confirmation
 - Customers/CRM, campaigns & notification templates, analytics, reviews & feedback
+  (live-synced via `review:updated` WebSocket events — new customer reviews appear
+  without a page reload)
 - Staff users with custom RBAC roles
 - **Subscription & Billing** page — plan status, usage vs limits, renewal info
 

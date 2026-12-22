@@ -174,7 +174,7 @@ export default function VendorPosPage() {
     });
   };
 
-  const walkinSubtotal = posCart.reduce((s, l) => s + l.menuItem.price * l.qty, 0);
+  const walkinSubtotal = posCart.reduce((s, l) => s + (l.menuItem.price ?? 0) * l.qty, 0);
   const walkinTaxable = Math.max(0, walkinSubtotal - walkinDiscount);
   const walkinTax = Number(((walkinTaxable * vendor.settings.taxPercentage) / 100).toFixed(2));
   const otConfig = vendor.settings.orderTypes;
