@@ -39,8 +39,7 @@ import {
 import { BrandMark, DishVisual } from '../components/BrandMark';
 import { ComboItemsList } from '../components/ComboItemsList';
 import { OfferPopupModal } from '../components/OfferPopupModal';
-import { PaymentGatewayModal } from '../components/PaymentGatewayModal';
-import { PublicProductModal, type PublicComboInfo } from '../components/PublicProductModal';
+import type { PublicComboInfo } from '../components/PublicProductModal';
 import { SeoHead } from '../components/SeoHead';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { optimizedImageUrl } from '../shared/image';
@@ -139,17 +138,23 @@ interface PublicReview {
   createdAt: string;
 }
 
-const storefrontMemoryCache = new Map<
-  string,
-  {
-    vendor: PublicVendorProfile;
-    menuItems: MenuItem[];
-    comboParts: Record<string, ComboPartInfo>;
-    tables: PublicTableOption[];
-    reviews: PublicReview[];
-    reviewSummary: ReviewSummary;
-  }
->();
+type StorefrontCacheEntry = {
+  vendor: PublicVendorProfile;
+  menuItems: MenuItem[];
+  comboParts: Record<string, ComboPartInfo>;
+  tables: PublicTableOption[];
+  reviews: PublicReview[];
+  reviewSummary: ReviewSummary;
+};
+
+const storefrontMemoryCache = new Map<string, StorefrontCacheEntry>();
+
+const LazyPaymentGatewayModal = React.lazy(() =>
+  import('../components/PaymentGatewayModal').then((m) => ({ default: m.PaymentGatewayModal }))
+);
+const LazyPublicProductModal = React.lazy(() =>
+  import('../components/PublicProductModal').then((m) => ({ default: m.PublicProductModal }))
+);
 
 export default function PublicQrMenuPage() {
   const { vendorSlug = '' } = useParams();
@@ -159,6 +164,22 @@ export default function PublicQrMenuPage() {
   const orderParam = searchParams.get('order') || '';
   const modeParam = searchParams.get('mode') as OrderType | null;
   const promoParam = searchParams.get('promo') || '';
+
+  // Prerendered shell bootstrap: the server inlines the public storefront
+  // payload into /r/:slug HTML so the menu can paint before the client-side
+  // API waterfall finishes. loadStorefront still refetches in the background.
+  const bootStorefront = (
+    window as unknown as {
+      __TC_STOREFRONT__?: { slug?: string; data?: StorefrontCacheEntry };
+    }
+  ).__TC_STOREFRONT__;
+  if (
+    bootStorefront?.data &&
+    bootStorefront.slug === vendorSlug.toLowerCase() &&
+    !storefrontMemoryCache.has(vendorSlug.toLowerCase())
+  ) {
+    storefrontMemoryCache.set(vendorSlug.toLowerCase(), bootStorefront.data);
+  }
 
   const cachedStorefront = storefrontMemoryCache.get(vendorSlug.toLowerCase());
   const [vendor, setVendor] = useState<PublicVendorProfile | null>(cachedStorefront?.vendor || null);
@@ -220,6 +241,16 @@ export default function PublicQrMenuPage() {
   const [checkoutError, setCheckoutError] = useState('');
   const [gatewayIntent, setGatewayIntent] = useState<PaymentIntentResponse | null>(null);
   const [gatewayModalOpen, setGatewayModalOpen] = useState(false);
+  // Lazy-mounted overlays: chunks load on first open, stay mounted afterwards
+  // so enter/exit animations behave exactly as before.
+  const [payModalMounted, setPayModalMounted] = useState(false);
+  const [productModalMounted, setProductModalMounted] = useState(false);
+  useEffect(() => {
+    if (gatewayModalOpen) setPayModalMounted(true);
+  }, [gatewayModalOpen]);
+  useEffect(() => {
+    if (detailDish) setProductModalMounted(true);
+  }, [detailDish]);
 
   // Active Live Order Tracker
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
@@ -3092,20 +3123,24 @@ export default function PublicQrMenuPage() {
       )}
 
       {/* Payment Gateway Modal for UPI & Card Checkout */}
-      <PaymentGatewayModal
-        open={gatewayModalOpen}
-        vendorSlug={vendor.slug}
-        intent={gatewayIntent}
-        customerName={customerName}
-        customerPhone={customerPhone}
-        customerEmail={customerEmail}
-        primaryColor={primary}
-        onClose={() => {
-          setGatewayModalOpen(false);
-          setGatewayIntent(null);
-        }}
-        onVerified={({ order }) => finalizeCheckoutSuccess(order)}
-      />
+      {payModalMounted && (
+        <React.Suspense fallback={null}>
+          <LazyPaymentGatewayModal
+            open={gatewayModalOpen}
+            vendorSlug={vendor.slug}
+            intent={gatewayIntent}
+            customerName={customerName}
+            customerPhone={customerPhone}
+            customerEmail={customerEmail}
+            primaryColor={primary}
+            onClose={() => {
+              setGatewayModalOpen(false);
+              setGatewayIntent(null);
+            }}
+            onVerified={({ order }) => finalizeCheckoutSuccess(order)}
+          />
+        </React.Suspense>
+      )}
 
       {/* Customizable Offer Popup Card Modal */}
       {popupCfg && (
@@ -3122,15 +3157,19 @@ export default function PublicQrMenuPage() {
       )}
 
       {/* Product Detail Sheet (bottom-sheet on mobile, centered on desktop) */}
-      <PublicProductModal
-        dish={detailDish}
-        combo={detailDish ? comboInfoFor(detailDish) : null}
-        currency={cur}
-        primary={primary}
-        orderable={detailDish ? isDishOrderable(detailDish) : false}
-        onClose={() => setDetailDish(null)}
-        onAdd={(d, q, mods) => addToCartWithOptions(d, q, mods)}
-      />
+      {productModalMounted && (
+        <React.Suspense fallback={null}>
+          <LazyPublicProductModal
+            dish={detailDish}
+            combo={detailDish ? comboInfoFor(detailDish) : null}
+            currency={cur}
+            primary={primary}
+            orderable={detailDish ? isDishOrderable(detailDish) : false}
+            onClose={() => setDetailDish(null)}
+            onAdd={(d, q, mods) => addToCartWithOptions(d, q, mods)}
+          />
+        </React.Suspense>
+      )}
 
       {/* Floating Category Toggle + Compact Side Panel (mobile/tablet only) */}
       <div className="lg:hidden">

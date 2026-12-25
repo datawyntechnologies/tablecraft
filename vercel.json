@@ -37,6 +37,10 @@
       "destination": "/api/[...path]"
     },
     {
+      "source": "/r/:slug",
+      "destination": "/api/page/r/:slug"
+    },
+    {
       "source": "/((?!api|ws|robots|sitemap).*)",
       "destination": "/index.html"
     }

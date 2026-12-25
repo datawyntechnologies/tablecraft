@@ -3,6 +3,7 @@ import compression from 'compression';
 import crypto from 'crypto';
 import { lookup } from 'dns/promises';
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import path from 'path';
@@ -5411,31 +5412,13 @@ function configureApp(app: express.Express): void {
     res.json(out);
   });
 
-  app.get('/api/public/vendors', async (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
-    const cached = getPublicVendorsListJsonCache();
-    if (cached) {
-      res.type('application/json').send(cached);
-      return;
-    }
-    const vendors = await listVendors();
-    const active = vendors.filter((v) => v.status === 'active').map(buildPublicVendorProfile);
-    const json = setPublicVendorsListJsonCache({ vendors: active });
-    res.type('application/json').send(json);
-  });
-
-  app.get('/api/public/vendors/:slug', async (req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
-    const cached = getPublicCache(req.params.slug);
-    if (cached) {
-      res.type('application/json').send(cached);
-      return;
-    }
-    const vendor = await getVendorBySlug(req.params.slug);
-    if (!vendor) {
-      res.status(404).json({ error: 'Restaurant storefront not found.' });
-      return;
-    }
+  // Shared public-storefront payload builder — used by both the JSON API and
+  // the prerendered /r/:slug HTML shell so they can never diverge.
+  const buildPublicStorefrontPayload = async (slug: string) => {
+    const cached = getPublicCache(slug);
+    if (cached) return JSON.parse(cached) as Record<string, unknown> | null;
+    const vendor = await getVendorBySlug(slug);
+    if (!vendor) return null;
     const [allMenuItems, tables, publishedReviews, reviewStats] = await Promise.all([
       listMenuItems(vendor.id),
       listTables(vendor.id),
@@ -5454,8 +5437,127 @@ function configureApp(app: express.Express): void {
       reviews: publishedReviews.map(publicReviewPayload),
       reviewSummary: reviewStats,
     };
-    const json = setPublicCache(req.params.slug, payload);
+    setPublicCache(slug, payload);
+    return payload as Record<string, unknown>;
+  };
+
+  app.get('/api/public/vendors', async (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
+    const cached = getPublicVendorsListJsonCache();
+    if (cached) {
+      res.type('application/json').send(cached);
+      return;
+    }
+    const vendors = await listVendors();
+    const active = vendors.filter((v) => v.status === 'active').map(buildPublicVendorProfile);
+    const json = setPublicVendorsListJsonCache({ vendors: active });
     res.type('application/json').send(json);
+  });
+
+  app.get('/api/public/vendors/:slug', async (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
+    try {
+      const payload = await buildPublicStorefrontPayload(req.params.slug);
+      if (!payload) {
+        res.status(404).json({ error: 'Restaurant storefront not found.' });
+        return;
+      }
+      res.type('application/json').send(JSON.stringify(payload));
+    } catch {
+      res.status(500).json({ error: 'Failed to load storefront.' });
+    }
+  });
+
+  // =========================================================================
+  // PRERENDERED QR MENU SHELL — serves dist/index.html with the vendor's
+  // public storefront payload inlined, so the menu can paint before the
+  // client-side API waterfall completes. Routed here via the /r/:slug
+  // rewrite in vercel.json; the SPA still hydrates and refetches normally.
+  // =========================================================================
+  let prerenderShellCache: string | null = null;
+  const getPrerenderShell = (): string | null => {
+    if (prerenderShellCache === null) {
+      try {
+        prerenderShellCache = fs.readFileSync(
+          path.resolve(process.cwd(), 'dist', 'index.html'),
+          'utf8'
+        );
+      } catch {
+        prerenderShellCache = '';
+      }
+    }
+    return prerenderShellCache || null;
+  };
+
+  const escapeHtmlText = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const inlineJsonForScript = (value: unknown): string =>
+    JSON.stringify(value).replace(/</g, '\\u003c');
+
+  app.get('/api/page/r/:slug', async (req, res) => {
+    const shell = getPrerenderShell();
+    if (!shell) {
+      // No built frontend (e.g. dev mode) — let the normal SPA flow handle it.
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    const slug = String(req.params.slug || '');
+    try {
+      const payload = await buildPublicStorefrontPayload(slug);
+      if (!payload) {
+        // Unknown vendor — serve the plain shell; the SPA renders its own
+        // not-found state after hydration.
+        res.send(shell);
+        return;
+      }
+      const vendorSettings = (payload.vendor as { settings?: Record<string, unknown> } | undefined)
+        ?.settings;
+      const restaurantName =
+        typeof vendorSettings?.restaurantName === 'string' ? vendorSettings.restaurantName : '';
+      const heroBannerUrl =
+        typeof vendorSettings?.heroBannerUrl === 'string' ? vendorSettings.heroBannerUrl : '';
+      const cuisineType =
+        typeof vendorSettings?.cuisineType === 'string' ? vendorSettings.cuisineType : '';
+
+      const injections: string[] = [
+        `<script>window.__TC_STOREFRONT__=${inlineJsonForScript({
+          slug: slug.toLowerCase(),
+          data: payload,
+        })};</script>`,
+      ];
+      // Same-origin hero images can be preloaded so the LCP image starts
+      // downloading during JS parse instead of after hydration.
+      if (heroBannerUrl.startsWith('/')) {
+        injections.push(`<link rel="preload" as="image" href="${escapeHtmlText(heroBannerUrl)}" />`);
+      }
+
+      let html = shell.replace('</head>', `${injections.join('\n')}\n</head>`);
+      if (restaurantName) {
+        const title = `${restaurantName}${cuisineType ? ` — ${cuisineType}` : ''} | Order Online`;
+        html = html.replace(
+          /<title>[^<]*<\/title>/,
+          `<title>${escapeHtmlText(title)}</title>`
+        );
+        const metaDescription = `Order from ${restaurantName}${
+          cuisineType ? ` (${cuisineType})` : ''
+        } — view the menu, customize your order and pay securely.`;
+        html = html.replace(
+          /<meta name="description" content="[^"]*" \/>/,
+          `<meta name="description" content="${escapeHtmlText(metaDescription)}" />`
+        );
+      }
+      res.send(html);
+    } catch {
+      // Never break the menu: fall back to the plain SPA shell.
+      res.send(shell);
+    }
   });
 
   app.get('/api/public/payment-config', (_req, res) => {
