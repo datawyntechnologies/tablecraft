@@ -38,7 +38,7 @@
     },
     {
       "source": "/r/:slug",
-      "destination": "/api/page/r/:slug"
+      "destination": "/api/[...path]"
     },
     {
       "source": "/((?!api|ws|robots|sitemap).*)",

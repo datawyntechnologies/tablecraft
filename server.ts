@@ -5499,7 +5499,7 @@ function configureApp(app: express.Express): void {
   const inlineJsonForScript = (value: unknown): string =>
     JSON.stringify(value).replace(/</g, '\\u003c');
 
-  app.get('/api/page/r/:slug', async (req, res) => {
+  const servePrerenderedQrMenu = async (req: express.Request, res: express.Response) => {
     const shell = getPrerenderShell();
     if (!shell) {
       // No built frontend (e.g. dev mode) — let the normal SPA flow handle it.
@@ -5558,7 +5558,16 @@ function configureApp(app: express.Express): void {
       // Never break the menu: fall back to the plain SPA shell.
       res.send(shell);
     }
-  });
+  };
+
+  app.get('/api/page/r/:slug', servePrerenderedQrMenu);
+  // Vercel catch-all functions only filesystem-match single /api segments, so
+  // vercel.json rewrites /r/:slug to /api/[...path]; req.url keeps the
+  // original /r/:slug path, which this route handles. Production-only so the
+  // Vite dev server keeps serving the SPA for /r/* paths.
+  if (process.env.NODE_ENV === 'production') {
+    app.get('/r/:slug', servePrerenderedQrMenu);
+  }
 
   app.get('/api/public/payment-config', (_req, res) => {
     res.json(getPublicPaymentCapabilities());
