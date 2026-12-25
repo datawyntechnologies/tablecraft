@@ -616,6 +616,106 @@ export function RevenueTrendChart({
   );
 }
 
+export interface HourBucket {
+  /** Hour of day 0-23 (local). */
+  hour: number;
+  orders: number;
+  revenue: number;
+}
+
+export function PeakHoursChart({
+  data,
+  currencySymbol = '₹',
+  accentColor = '#0F172A',
+  title,
+  subtitle,
+}: {
+  data: HourBucket[];
+  currencySymbol?: string;
+  accentColor?: string;
+  title: string;
+  subtitle?: string;
+}) {
+  const [hover, setHover] = useState<number | null>(null);
+  const byHour = new Map(data.map((d) => [d.hour, d]));
+  const buckets: HourBucket[] = Array.from({ length: 24 }, (_, h) => byHour.get(h) || { hour: h, orders: 0, revenue: 0 });
+  const maxOrders = Math.max(1, ...buckets.map((b) => b.orders));
+  const peak = buckets.reduce((a, b) => (b.orders > a.orders ? b : a), buckets[0]);
+  const hasData = buckets.some((b) => b.orders > 0);
+  const active = hover !== null ? buckets[hover] : null;
+
+  return (
+    <div className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-4 h-full">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="font-display text-base font-bold text-slate-950">{title}</h2>
+          {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+        </div>
+        {hasData && peak.orders > 0 && (
+          <div className="text-right shrink-0">
+            <p className="text-[11px] text-slate-500">Peak hour</p>
+            <p className="text-sm font-bold text-slate-950 tabular-nums">
+              {String(peak.hour).padStart(2, '0')}:00
+              <span className="text-slate-400 font-medium"> · {peak.orders} orders</span>
+            </p>
+          </div>
+        )}
+      </div>
+
+      {!hasData ? (
+        <p className="text-sm text-slate-500 py-8 text-center">No orders in this period.</p>
+      ) : (
+        <>
+          <div
+            className="flex items-end gap-[3px] h-28 sm:h-32"
+            role="img"
+            aria-label={title}
+            onMouseLeave={() => setHover(null)}
+          >
+            {buckets.map((b) => {
+              const hPct = Math.max(3, (b.orders / maxOrders) * 100);
+              const isPeak = b.hour === peak.hour && b.orders > 0;
+              const isHover = hover === b.hour;
+              return (
+                <div
+                  key={b.hour}
+                  className="flex-1 min-w-0 flex flex-col justify-end h-full"
+                  onMouseEnter={() => setHover(b.hour)}
+                >
+                  <div
+                    className="w-full rounded-t-sm transition-all duration-150"
+                    style={{
+                      height: `${hPct}%`,
+                      backgroundColor: isPeak || isHover ? accentColor : '#CBD5E1',
+                      opacity: isHover && !isPeak ? 0.9 : 1,
+                    }}
+                    title={`${String(b.hour).padStart(2, '0')}:00 — ${b.orders} orders · ${currencySymbol}${b.revenue.toFixed(0)}`}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex gap-[3px] text-[9px] font-mono text-slate-400">
+            {buckets.map((b, i) => (
+              <div key={b.hour} className="flex-1 min-w-0 text-center">
+                {i % 3 === 0 ? `${String(b.hour).padStart(2, '0')}` : ''}
+              </div>
+            ))}
+          </div>
+          {active && (
+            <p className="text-xs text-slate-600 tabular-nums">
+              <span className="font-semibold text-slate-900">{String(active.hour).padStart(2, '0')}:00–{String((active.hour + 1) % 24).padStart(2, '0')}:00</span>
+              {' · '}
+              {active.orders} orders · {currencySymbol}
+              {active.revenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function HorizontalDistributionChart({
   title,
   items,

@@ -238,6 +238,17 @@ import {
 } from './server/saas-revenue.js';
 import type { PaymentInput } from './server/saas-revenue.js';
 import { getActivityFeed, getCommandCenter, getOperationsSummary, getVendorSummary, listScheduledJobs } from './server/saas-command.js';
+import {
+  EXPORT_LIMIT,
+  getVendorAnalytics,
+  parseRange,
+  parseReportQuery,
+  queryBillsReport,
+  queryCategoriesReport,
+  queryHourlyReport,
+  queryOrdersReport,
+  queryProductsReport,
+} from './server/analytics.js';
 import type {
   AuthSessionUser,
   BillingInterval,
@@ -1595,6 +1606,76 @@ function configureApp(app: express.Express): void {
         hasPreviousPage: page > 1,
       },
     });
+  });
+
+  // =========================================================================
+  // VENDOR ANALYTICS & REPORTS — server-side MongoDB aggregation.
+  // Every pipeline is scoped by req.authUser.vendorId; date ranges are
+  // validated (finite, from < to, ~10y cap) and pagination is bounded.
+  // =========================================================================
+  app.get('/api/vendor/analytics', requireVendorPermission('analytics', 'view', 'analytics'), async (req: AuthedRequest, res) => {
+    try {
+      const range = parseRange(req.query.from, req.query.to);
+      if (!range) {
+        res.status(400).json({ error: 'A valid date range (from < to) is required.' });
+        return;
+      }
+      const compare = req.query.compare === '1' || req.query.compare === 'true';
+      res.json(await getVendorAnalytics(req.authUser!.vendorId!, range, req.query.tz, compare));
+    } catch (err) {
+      console.error('Vendor analytics failed:', err);
+      res.status(500).json({ error: 'Failed to compute analytics.' });
+    }
+  });
+
+  app.get('/api/vendor/reports/:report', requireVendorPermission('analytics', 'view', 'analytics'), async (req: AuthedRequest, res) => {
+    try {
+      const report = String(req.params.report || '');
+      const KNOWN = new Set(['orders', 'bills', 'products', 'categories', 'hourly']);
+      if (!KNOWN.has(report)) {
+        res.status(404).json({ error: 'Unknown report type.' });
+        return;
+      }
+      const parsed = parseReportQuery(req.query as Record<string, unknown>);
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      // Full-filter exports require the analytics:export permission.
+      if (parsed.exportAll && !(await staffHasPermission(req.authUser!, 'analytics', 'export'))) {
+        res.status(403).json({ error: 'You do not have "export" permission for Analytics.', code: 'PERMISSION_DENIED' });
+        return;
+      }
+      const vendorId = req.authUser!.vendorId!;
+
+      if (report === 'orders' || report === 'bills') {
+        const result =
+          report === 'orders'
+            ? await queryOrdersReport(vendorId, parsed)
+            : await queryBillsReport(vendorId, parsed);
+        res.json({
+          items: result.items,
+          total: result.total,
+          page: parsed.page,
+          limit: parsed.limit,
+          summary: result.summary,
+          exported: parsed.exportAll,
+          truncated: parsed.exportAll && result.total > result.items.length,
+        });
+        return;
+      }
+
+      const rows =
+        report === 'products'
+          ? await queryProductsReport(vendorId, parsed)
+          : report === 'categories'
+            ? await queryCategoriesReport(vendorId, parsed)
+            : await queryHourlyReport(vendorId, parsed);
+      res.json({ rows, count: rows.length });
+    } catch (err) {
+      console.error(`Vendor report "${req.params.report}" failed:`, err);
+      res.status(500).json({ error: 'Failed to generate report.' });
+    }
   });
 
   // --- Vendor Settings & Branding ---
