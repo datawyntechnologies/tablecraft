@@ -124,6 +124,7 @@ export function PublicProductModal({
                 category={dish.category}
                 accentColor={primary}
                 className="w-full h-full"
+                imageWidth={1100}
               />
               <div className="absolute top-3 left-3 flex flex-col items-start gap-1.5">
                 {dish.badge && (

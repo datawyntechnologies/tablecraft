@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Percent, Plus, Tag, Trash2, X } from 'lucide-react';
 import type { OfferPopupConfig } from '../shared/types';
+import { optimizedImageUrl } from '../shared/image';
 
 interface OfferPopupModalProps {
   open: boolean;
@@ -33,7 +34,8 @@ export function OfferPopupModal({
       ? `Flat ${popup.discountValue}% OFF`
       : `Flat ${currencySymbol}${popup.discountValue} OFF`;
 
-  const hasValidImage = Boolean(popup.imageUrl && popup.imageUrl.trim() && !imgError);
+  const popupImageSrc = optimizedImageUrl(popup.imageUrl, 800);
+  const hasValidImage = Boolean(popupImageSrc && popup.imageUrl && popup.imageUrl.trim() && !imgError);
   const ctaBg = primaryColor && primaryColor !== '#0F172A' ? primaryColor : '#F97316';
 
   return (
@@ -62,7 +64,7 @@ export function OfferPopupModal({
             <div className="relative h-44 sm:h-48 bg-[#141416] overflow-hidden shrink-0">
               {hasValidImage ? (
                 <img
-                  src={popup.imageUrl}
+                  src={popupImageSrc}
                   alt={popup.title}
                   loading="lazy"
                   decoding="async"

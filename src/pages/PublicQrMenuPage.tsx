@@ -43,6 +43,7 @@ import { PaymentGatewayModal } from '../components/PaymentGatewayModal';
 import { PublicProductModal, type PublicComboInfo } from '../components/PublicProductModal';
 import { SeoHead } from '../components/SeoHead';
 import { useWebSocket } from '../hooks/useWebSocket';
+import { optimizedImageUrl } from '../shared/image';
 import type {
   Bill,
   DietaryType,
@@ -1400,7 +1401,7 @@ export default function PublicQrMenuPage() {
         {/* Dark Photographic Hero Promo Banner Card (Matches BOTH Mockups) */}
         <section className="w-full max-w-full rounded-3xl overflow-hidden bg-[#141416] text-white relative shadow-md min-h-[200px] sm:min-h-[250px] lg:min-h-[270px] flex items-center">
           <img
-            src={vendor.settings.heroBannerUrl}
+            src={optimizedImageUrl(vendor.settings.heroBannerUrl, 1280)}
             alt={vendor.settings.restaurantName}
             fetchPriority="high"
             decoding="async"
@@ -1898,7 +1899,7 @@ export default function PublicQrMenuPage() {
                   >
                     {cat.imageUrl ? (
                       <img
-                        src={cat.imageUrl}
+                        src={optimizedImageUrl(cat.imageUrl, 256)}
                         alt={cat.name}
                         loading="lazy"
                         decoding="async"
@@ -2139,7 +2140,7 @@ export default function PublicQrMenuPage() {
                         <div className="flex items-center gap-3 min-w-0">
                           {offer.imageUrl ? (
                             <img
-                              src={offer.imageUrl}
+                              src={optimizedImageUrl(offer.imageUrl, 160)}
                               alt={offer.title}
                               loading="lazy"
                               decoding="async"
@@ -3230,7 +3231,7 @@ export default function PublicQrMenuPage() {
                         >
                           {cat.imageUrl ? (
                             <img
-                              src={cat.imageUrl}
+                              src={optimizedImageUrl(cat.imageUrl, 256)}
                               alt=""
                               loading="lazy"
                               decoding="async"

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { UtensilsCrossed } from 'lucide-react';
+import { optimizedImageUrl } from '../shared/image';
 
 interface BrandMarkProps {
   name: string;
@@ -73,6 +74,7 @@ interface DishVisualProps {
   category?: string;
   accentColor?: string;
   className?: string;
+  imageWidth?: number;
 }
 
 export function DishVisual({
@@ -81,13 +83,15 @@ export function DishVisual({
   category,
   accentColor = '#0F172A',
   className = 'w-full h-full',
+  imageWidth = 640,
 }: DishVisualProps) {
   const [failed, setFailed] = useState(false);
+  const src = optimizedImageUrl(imageUrl, imageWidth);
 
-  if (imageUrl && !failed) {
+  if (src && !failed) {
     return (
       <img
-        src={imageUrl}
+        src={src}
         alt={name}
         loading="lazy"
         decoding="async"

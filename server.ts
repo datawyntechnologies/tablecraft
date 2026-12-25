@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import compression from 'compression';
 import crypto from 'crypto';
+import { lookup } from 'dns/promises';
 import express from 'express';
 import http from 'http';
+import https from 'https';
 import path from 'path';
 import QRCode from 'qrcode';
 import {
@@ -667,6 +669,31 @@ function configureApp(app: express.Express): void {
     app.use('/api', compression({ threshold: 512 }));
   }
   app.use(express.json({ limit: '4mb' }));
+
+  // CSP violation reports (Report-Only mode). Accepts both legacy
+  // application/csp-report and the newer application/reports+json formats.
+  app.post(
+    '/api/csp-report',
+    express.json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '256kb' }),
+    (req, res) => {
+      const body = req.body as { 'csp-report'?: Record<string, unknown>; type?: string } | Record<string, unknown>[];
+      const reports = Array.isArray(body) ? body : [body?.['csp-report'] ?? body];
+      for (const report of reports) {
+        if (report && typeof report === 'object') {
+          const r = report as Record<string, unknown>;
+          console.warn(
+            '[csp-report]',
+            JSON.stringify({
+              directive: r['effective-directive'] ?? r.effectiveDirective,
+              blocked: String(r['blocked-uri'] ?? r.blockedURL ?? '').slice(0, 200),
+              document: String(r['document-uri'] ?? r.documentURL ?? '').slice(0, 200),
+            })
+          );
+        }
+      }
+      res.status(204).end();
+    }
+  );
 
   const qrDataUrlCache = new Map<string, string>();
 
@@ -1391,6 +1418,230 @@ function configureApp(app: express.Express): void {
       res.json({ dataUrl });
     } catch {
       res.status(500).json({ error: 'Failed to generate QR image' });
+    }
+  });
+
+  // =========================================================================
+  // IMAGE OPTIMIZATION PROXY (resizes remote vendor images to WebP)
+  // =========================================================================
+  const imageCache = new Map<string, { buf: Buffer; bytes: number }>();
+  const IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+  let imageCacheBytes = 0;
+
+  const isPrivateIp = (ip: string): boolean => {
+    if (ip === '::1' || ip === '::') return true;
+    if (ip.includes(':')) {
+      const lower = ip.toLowerCase();
+      if (lower.startsWith('fe80') || lower.startsWith('fc') || lower.startsWith('fd')) return true;
+      if (lower.startsWith('::ffff:')) return isPrivateIp(lower.slice(7));
+      return false; // global unicast IPv6
+    }
+    const parts = ip.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((p) => Number.isNaN(p))) return true;
+    const [a, b] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    );
+  };
+
+  interface ResolvedImageSource {
+    url: URL;
+    address: string;
+    family: number;
+  }
+
+  // Resolves the hostname once and requires EVERY returned address to be
+  // public. The returned address is then pinned into the actual TCP/TLS
+  // connection via a custom `lookup`, so DNS rebinding between validation
+  // and connect cannot redirect the request to a private address.
+  const resolveImageSource = async (raw: string): Promise<ResolvedImageSource | null> => {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.username || url.password) return null;
+    if (url.port && url.port !== '80' && url.port !== '443') return null;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === 'metadata.google.internal'
+    ) {
+      return null;
+    }
+    try {
+      const results = await lookup(host, { all: true });
+      if (!results.length || results.some((r) => isPrivateIp(r.address))) return null;
+      return { url, address: results[0].address, family: results[0].family };
+    } catch {
+      return null;
+    }
+  };
+
+  interface UpstreamResponse {
+    status: number;
+    location: string | null;
+    contentType: string;
+    contentLength: number;
+    buf: Buffer | null;
+  }
+
+  const fetchImageOnce = (src: ResolvedImageSource): Promise<UpstreamResponse | null> =>
+    new Promise((resolve) => {
+      const transport = src.url.protocol === 'https:' ? https : http;
+      const req = transport.get(
+        src.url,
+        {
+          // Pin the connection to the exact address that passed validation.
+          lookup: (_hostname, options, callback) => {
+            if (options.all) {
+              callback(null, [{ address: src.address, family: src.family }]);
+            } else {
+              callback(null, src.address, src.family);
+            }
+          },
+          headers: { 'User-Agent': 'TableCraft-ImageProxy/1.0', Accept: 'image/*' },
+          timeout: 8000,
+        },
+        (res) => {
+          const status = res.statusCode || 0;
+          if (status >= 300 && status < 400) {
+            res.resume();
+            resolve({
+              status,
+              location: res.headers.location || null,
+              contentType: '',
+              contentLength: 0,
+              buf: null,
+            });
+            return;
+          }
+          if (status !== 200) {
+            res.resume();
+            resolve(null);
+            return;
+          }
+          const contentType = String(res.headers['content-type'] || '')
+            .split(';')[0]
+            .trim()
+            .toLowerCase();
+          const contentLength = Number(res.headers['content-length'] || 0);
+          if (
+            !['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'].includes(contentType) ||
+            contentLength > 15 * 1024 * 1024
+          ) {
+            res.resume();
+            resolve(null);
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let received = 0;
+          let settled = false;
+          const finish = (value: UpstreamResponse | null) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+          };
+          res.on('data', (chunk: Buffer) => {
+            received += chunk.length;
+            if (received > 15 * 1024 * 1024) {
+              req.destroy();
+              finish(null);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () =>
+            finish({ status, location: null, contentType, contentLength, buf: Buffer.concat(chunks) })
+          );
+          res.on('error', () => finish(null));
+        }
+      );
+      req.on('timeout', () => req.destroy());
+      req.on('error', () => resolve(null));
+    });
+
+  const fetchImageBuffer = async (startUrl: URL): Promise<Buffer | null> => {
+    let current = startUrl.toString();
+    for (let hop = 0; hop <= 3; hop++) {
+      const src = await resolveImageSource(current);
+      if (!src) return null;
+      const upstream = await fetchImageOnce(src);
+      if (!upstream) return null;
+      if (upstream.status >= 300 && upstream.status < 400) {
+        if (!upstream.location) return null;
+        current = new URL(upstream.location, src.url).toString();
+        continue;
+      }
+      return upstream.buf;
+    }
+    return null;
+  };
+
+  app.get('/api/img', async (req, res) => {
+    const src = typeof req.query.src === 'string' ? req.query.src : '';
+    const width = Math.min(2048, Math.max(64, Number(req.query.w) || 800));
+    const quality = Math.min(90, Math.max(40, Number(req.query.q) || 72));
+    if (!src) {
+      res.status(400).json({ error: 'src is required' });
+      return;
+    }
+    const initial = await resolveImageSource(src);
+    if (!initial) {
+      res.status(400).json({ error: 'Invalid image URL' });
+      return;
+    }
+
+    const cacheKey = `${src}|${width}|${quality}`;
+    const cached = imageCache.get(cacheKey);
+    if (cached) {
+      imageCache.delete(cacheKey);
+      imageCache.set(cacheKey, cached);
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(cached.buf);
+      return;
+    }
+
+    try {
+      const upstreamBuf = await fetchImageBuffer(initial.url);
+      if (!upstreamBuf) {
+        res.redirect(302, src);
+        return;
+      }
+      const sharp = (await import('sharp')).default;
+      const out = await sharp(upstreamBuf, { limitInputPixels: 60_000_000 })
+        .rotate()
+        .resize({ width, withoutEnlargement: true })
+        .webp({ quality })
+        .toBuffer();
+
+      while (imageCacheBytes + out.length > IMAGE_CACHE_MAX_BYTES && imageCache.size > 0) {
+        const firstKey = imageCache.keys().next().value!;
+        imageCacheBytes -= imageCache.get(firstKey)!.bytes;
+        imageCache.delete(firstKey);
+      }
+      imageCache.set(cacheKey, { buf: out, bytes: out.length });
+      imageCacheBytes += out.length;
+
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(out);
+    } catch {
+      // Never break the menu: fall back to the original image URL.
+      res.redirect(302, src);
     }
   });
 
