@@ -12,38 +12,112 @@ Multi-tenant restaurant SaaS / POS platform. Restaurant owners get branded QR me
 
 ## Features
 
-### Vendor (restaurant) portal — `/vendor/*`
-- Dashboard, live orders, POS billing, QR table menus, menu management
-- **Combo products** — bundle existing menu items at a combo price; components can be
-  common products or **combo components** (`availabilityType: 'combo_only'`), which are
-  hidden from the public menu/POS and can only be sold inside a combo
-- Combo builder supports creating new component products inline without leaving the page;
-  component individual prices are optional (`price: null`) — only the combo selling price
-  is required, and savings are only shown when every component is priced
-- Menu management filters by category, product type (single/combo), and usage
-  (regular/combo component); deleting a combo-referenced product requires confirmation
-- Customers/CRM, campaigns & notification templates, analytics, reviews & feedback
-  (live-synced via `review:updated` WebSocket events — new customer reviews appear
-  without a page reload)
-- Staff users with custom RBAC roles
-- **Subscription & Billing** page — plan status, usage vs limits, renewal info
+### Public storefront — landing, directory & QR menu
+- Marketing landing page, restaurant directory (`/restaurants`) with search, and
+  public pricing page (`/api/public/pricing`)
+- **Demo enquiries** — public lead capture form feeding the admin sales pipeline
+- Branded QR menu at `/r/:vendorSlug` — vendor logo, colors, hero banner, and
+  opening hours; graceful fallbacks when branding assets are missing
+- Menu browsing with All / Individual Items / Combos filters plus category,
+  search, and dietary filters; compact dish cards (veg/non-veg, tags, badges,
+  ratings) open a product detail sheet (description, add-ons, quantity, combo
+  contents & savings)
+- **Offers** — coupon-code offers validated at checkout (percent/flat discount,
+  min-order, per-customer & total redemption limits, validity windows), an
+  offers page, and a configurable promotional popup with dwell-time trigger and
+  per-guest usage badges
+- Cart & checkout supporting dine-in / takeaway / delivery (delivery fee),
+  cash or verified online payment (Razorpay/Stripe payment intent + verify)
+- Live order tracking with per-order-type status steps, order cancellation,
+  and post-completion rating & review
+- Reviews are only accepted for **completed orders**, are deduplicated per
+  order, and stay `pending` until the vendor approves them
+- SEO controls per vendor (meta title/description/keywords, OpenGraph tags,
+  sitemap + robots.txt)
 
-### Public storefront — `/r/:vendorSlug` (QR menu)
-- QR/menu browsing with All / Individual Items / Combos filters plus category, search,
-  and dietary filters; compact dish cards open a product detail sheet (description,
-  add-ons, quantity, combo contents & savings)
-- Cart, checkout (cash / verified online payment)
-- Order tracking, cancellation, post-completion rating & review
-- Reviews are only accepted for **completed orders** and stay `pending` until the vendor approves them
+### Vendor (restaurant) portal — `/vendor/*`
+- **Dashboard** — KPIs, 24h order & revenue velocity chart, top categories,
+  recent orders; live updates over WebSocket with polling fallback
+- **Live Orders & KOT** — order pipeline by status/mode/table, kitchen order
+  tickets showing full combo contents, sound alerts for new orders, bulk
+  selection & deletion
+- **POS Billing & Tables** (`pos_billing` module)
+  - Table grid with per-table unpaid-order aggregation and bill merging
+  - Walk-in billing (dine-in/takeaway) with optional immediate settlement
+  - Quick "send to KOT (unpaid)" tickets settled later per customer
+  - Payment modes: UPI, card, cash, and **split payments** (cash + UPI + card)
+  - Printable receipts; settled-bill register with search, payment filter,
+    multi-select and bulk delete
+- **QR Codes & Table Setup** (`qr_tables` module) — create dining tables,
+  per-table QR codes with PNG download and copyable menu URL
+- **Menu Management**
+  - Categories CRUD, dish photos/descriptions/tags/ratings/add-ons, dietary &
+    availability controls, search + product-type/usage filters, bulk delete
+  - **Combo products** — bundle existing menu items at a combo price;
+    components can be common products or **combo components**
+    (`availabilityType: 'combo_only'`), hidden from the public menu/POS and
+    sellable only inside a combo
+  - Combo builder supports inline component creation; component prices are
+    optional (`price: null`) — only the combo price is required, and savings
+    display only when every component is priced
+  - Deleting a combo-referenced product requires confirmation; combo
+    components can never be nested inside other combos
+- **Offers & Promotional Popup** (`offers` module) — percent/flat discounts
+  with min-order, per-customer/total redemption caps, validity windows,
+  redemption stats, and the timed popup card configuration
+- **Campaigns** (`campaigns` module) — WhatsApp & email broadcasts targeted by
+  customer tag (All / VIP / Repeat / New), reusable message templates, and a
+  delivery log; channels gated by platform entitlements
+- **CRM & Customers** (`crm` module) — guest profiles with order history,
+  search, pagination, and bulk delete
+- **Reviews & Feedback** (`reviews` module) — approve/hide/delete reviews and
+  post public replies; new reviews arrive live via `review:updated` WebSocket
+  events without a page reload
+- **Analytics & Reports** (`analytics` module) — revenue by category,
+  dine-in/takeaway/delivery split, top-selling dishes
+- **Users & Roles** (`users` module) — staff accounts with custom RBAC roles
+  and per-module permissions (view/create/edit/delete/update_status per
+  module)
+- **Vendor Settings & Website Branding** (`settings` module)
+  - Company/restaurant profile, website theme colors, QR menu surface theme,
+    hero banner presets, opening hours
+  - Notification preferences (WhatsApp/email alerts subject to entitlements)
+  - Fulfillment modes (dine-in/takeaway/delivery + delivery fee) and payment
+    methods (UPI ID, etc.)
+  - SEO & social metadata, promotional popup shortcut
+  - **Login page branding** — draft/publish/restore tenant-specific login
+    content; empty fields inherit platform defaults; never affects other
+    vendors
+- **Subscription & Billing** — plan status, usage vs limits, renewal info, and
+  in-app upgrade recommendations (dismissible)
+
+### Authentication & branding
+- Unified login for super admin, vendors, and staff with role/permission-based
+  redirects (`/admin/*` vs `/vendor/*`)
+- **Dynamic login branding** — platform default managed by Super Admin plus
+  per-vendor overrides resolved by vendor slug; content, colors, logo, and
+  background image are fetched from the backend (`/api/public/login-branding`)
+  with draft → publish → restore workflow, no rebuild required
 
 ### Super Admin — `/admin/*`
-- Platform dashboard, vendors, roles & permissions, offers, settings
+- Platform dashboard and vendor management (create/edit/delete vendors, portal
+  credentials, per-vendor table setup)
+- Roles & permissions, platform offers, and platform settings (logo, brand
+  colors, social links, SEO, login page branding)
 - **SaaS & Billing** (`/admin/saas`) with tabs:
-  - **Overview (Command Center):** KPIs, sales pipeline, operational alerts, activity feed, Vendor 360 drawer
-  - Plans, Feature Management, Pricing & Sales
-  - Demo Enquiries, Demo Accounts, Vendor Subscriptions, Usage Analytics, Upgrade Suggestions
-  - Quotations, Coupons, Revenue (Module 9.8 MRR/ARR/collected/projected), Subscription History
-  - **Operations:** scheduled-job health, manual run, notification monitoring
+  - **Overview (Command Center):** KPIs, sales pipeline, operational alerts,
+    activity feed, Vendor 360 drawer
+  - Plans (CRUD, duplicate, ordering), Feature Management, Pricing & Sales
+  - Demo Enquiries & Leads pipeline (stats, export, convert-to-customer,
+    provision-demo), Demo Accounts (convert/extend/patch)
+  - Vendor Subscriptions (assign, extend, history, coupon-at-assignment),
+    Usage Analytics, Upgrade Suggestions
+  - Quotations (calculate, lifecycle, duplicate, convert), Coupons
+    (validation, redemptions, toggle), Revenue (Module 9.8
+    collected/MRR/ARR/projected + trends + manual payments), Subscription
+    History, SaaS notifications
+  - **Operations:** scheduled-job health, manual run, notification
+    monitoring, operations summary
 
 ## Getting started
 
@@ -106,7 +180,13 @@ server/
   saas-quotations.ts / saas-coupons.ts / saas-upgrade.ts
   payments.ts        Payment gateway adapters + shared resolveOrderLines()
                      (public checkout & POS order-line validation, combo snapshots)
+  login-branding.ts  Login-page branding content sanitization/defaults
   menu-visibility.ts Combo-only component visibility rules for the public menu
+  offer-redemptions.ts Offer coupon validation, limits & slot release
+  realtime.ts        WebSocket hub + `/api/realtime/events` polling fallback
+  notifications.ts / usage.ts / counters.ts / money.ts / validators.ts /
+  seed.ts            Notifications, plan-usage metering, counters,
+                     integer-paise money helpers, input validation, first-boot seed
   tx.ts              Mongo transactions / ambient session helpers
 src/
   pages/             Landing, public restaurant pages, admin/*, vendor/*

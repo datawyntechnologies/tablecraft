@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   ChefHat,
+  ChevronRight,
   Clock,
   CreditCard,
   Home,
@@ -180,6 +181,7 @@ export default function PublicQrMenuPage() {
   const [typeFilter, setTypeFilter] = useState<'all' | 'single' | 'combo'>('all');
   const [detailDish, setDetailDish] = useState<MenuItem | null>(null);
   const [showMobileFilterBar, setShowMobileFilterBar] = useState(false);
+  const [catDrawerOpen, setCatDrawerOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Order Mode (Dine-In, Takeaway, Delivery) & Payment Mode (Cash, Card, UPI)
@@ -470,6 +472,30 @@ export default function PublicQrMenuPage() {
       }),
     ];
   }, [menuItems, vendor?.settings.heroBannerUrl, vendor?.settings.menuCategories]);
+
+  // Lock body scroll + close category drawer on Escape while open (mobile nav)
+  useEffect(() => {
+    if (!catDrawerOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCatDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [catDrawerOpen]);
+
+  const selectCategory = useCallback(
+    (name: string) => {
+      setActiveCategory(name);
+      setCatDrawerOpen(false);
+      document.getElementById('menu-catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+    []
+  );
 
   const filteredDishes = useMemo(() => {
     return menuItems.filter((item) => {
@@ -1843,8 +1869,9 @@ export default function PublicQrMenuPage() {
             })}
           </div>
 
-          {/* Circular Category Photo Carousel */}
-          <div className="w-full max-w-full flex items-start gap-4 sm:gap-5 overflow-x-auto pb-2 pt-1 px-0.5">
+          {/* Circular Category Photo Carousel — desktop/tablet only; on
+              mobile a floating edge toggle opens the vertical drawer. */}
+          <div className="hidden lg:flex w-full max-w-full items-start gap-4 sm:gap-5 overflow-x-auto pb-2 pt-1 px-0.5">
             {categoryTiles.map((cat) => {
               const active = activeCategory === cat.name;
               return (
@@ -3090,6 +3117,128 @@ export default function PublicQrMenuPage() {
         onClose={() => setDetailDish(null)}
         onAdd={(d, q, mods) => addToCartWithOptions(d, q, mods)}
       />
+
+      {/* Floating Category Toggle + Vertical Drawer (mobile/tablet only) */}
+      <div className="lg:hidden">
+        {/* Edge toggle — stays visible while scrolling, sits left of cart actions */}
+        <motion.button
+          type="button"
+          aria-label={catDrawerOpen ? 'Close categories' : 'Open categories'}
+          aria-expanded={catDrawerOpen}
+          onClick={() => setCatDrawerOpen((v) => !v)}
+          initial={{ opacity: 0, x: -8 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.3, delay: 0.4 }}
+          className="fixed left-0 top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 pl-2.5 pr-3 py-3.5 rounded-r-2xl bg-white/95 dark:bg-[#1C1917]/95 backdrop-blur-md border border-l-0 border-stone-200 dark:border-stone-800 shadow-lg cursor-pointer"
+        >
+          <motion.span
+            animate={catDrawerOpen ? { rotate: 180 } : { x: [0, 3, 0] }}
+            transition={
+              catDrawerOpen
+                ? { duration: 0.25 }
+                : { duration: 2.4, repeat: Infinity, ease: 'easeInOut' }
+            }
+            className="flex items-center"
+          >
+            <ChevronRight className="w-4 h-4 text-stone-700 dark:text-stone-300" />
+          </motion.span>
+          <span
+            className="text-[10px] font-bold tracking-[0.18em] text-stone-700 dark:text-stone-300"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            CATEGORIES
+          </span>
+        </motion.button>
+
+        <AnimatePresence>
+          {catDrawerOpen && (
+            <>
+              <motion.div
+                key="cat-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                onClick={() => setCatDrawerOpen(false)}
+                className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+                aria-hidden="true"
+              />
+              <motion.aside
+                key="cat-drawer"
+                role="dialog"
+                aria-label="Menu categories"
+                initial={{ x: '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '-100%' }}
+                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                className="fixed left-0 top-0 z-50 h-full w-[280px] max-w-[85vw] bg-[#FAF6F0] dark:bg-[#171615] border-r border-stone-200 dark:border-stone-800 shadow-2xl flex flex-col"
+              >
+                <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-stone-200/80 dark:border-stone-800">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <BrandMark
+                      name={vendor?.settings.restaurantName || 'Menu'}
+                      logoUrl={vendor?.settings.logoUrl}
+                      primaryColor={primary}
+                      secondaryColor={vendor?.settings.secondaryColor || '#db4c0f'}
+                      size="sm"
+                    />
+                    <span className="font-display text-sm font-bold text-stone-950 dark:text-white truncate">
+                      Categories
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCatDrawerOpen(false)}
+                    aria-label="Close categories"
+                    className="p-2 -mr-1.5 rounded-lg text-stone-500 hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer"
+                  >
+                    <X className="w-4.5 h-4.5" />
+                  </button>
+                </div>
+
+                <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-1">
+                  {categoryTiles.map((cat) => {
+                    const active = activeCategory === cat.name;
+                    return (
+                      <button
+                        key={cat.name}
+                        type="button"
+                        onClick={() => selectCategory(cat.name)}
+                        aria-current={active ? 'true' : undefined}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-left cursor-pointer transition-colors ${
+                          active
+                            ? 'text-white shadow-xs'
+                            : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200/50 dark:hover:bg-stone-800/60'
+                        }`}
+                        style={active ? { backgroundColor: primary } : undefined}
+                      >
+                        {cat.imageUrl ? (
+                          <img
+                            src={cat.imageUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-stone-200/70 dark:border-stone-700"
+                          />
+                        ) : (
+                          <span className="w-8 h-8 rounded-lg bg-stone-200/70 dark:bg-stone-800 flex items-center justify-center shrink-0">
+                            <UtensilsCrossed className="w-3.5 h-3.5 text-stone-500" />
+                          </span>
+                        )}
+                        <span className="flex-1 truncate">{cat.name === 'All' ? 'All Items' : cat.name}</span>
+                        {active && <Check className="w-4 h-4 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="px-4 py-3 border-t border-stone-200/80 dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400">
+                  {filteredDishes.length} {filteredDishes.length === 1 ? 'item' : 'items'} shown
+                </div>
+              </motion.aside>
+            </>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }

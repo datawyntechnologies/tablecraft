@@ -106,7 +106,12 @@ export default function CommandCenterTab({ apiFetch, onNavigate, onOpenVendor }:
 
       {/* ---- KPI groups ---- */}
       {data && k && (
-        <>
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-5"
+        >
           <KpiGroup title="Customers" icon={<Users className="w-4 h-4" />}>
             <Kpi label="Total vendors" value={num(k.customers.totalVendors)} />
             <Kpi label="Active subscribed" value={num(k.customers.activeSubscribedVendors)} tone="green" />
@@ -279,7 +284,7 @@ export default function CommandCenterTab({ apiFetch, onNavigate, onOpenVendor }:
               </div>
             )}
           </div>
-        </>
+        </motion.div>
       )}
     </div>
   );
@@ -299,9 +304,9 @@ function Kpi({ label, value, sub, tone = 'slate' }: { label: string; value: stri
     slate: 'text-slate-900', green: 'text-emerald-700', amber: 'text-amber-700', red: 'text-red-600', blue: 'text-sky-700',
   };
   return (
-    <div className="rounded-xl bg-slate-50/70 px-3 py-2.5">
+    <div className="rounded-xl bg-slate-50/70 border border-slate-100 px-3 py-2.5 transition-colors hover:bg-slate-50">
       <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 leading-tight">{label}</div>
-      <div className={`text-lg font-bold mt-0.5 ${tones[tone]}`}>{value}</div>
+      <div className={`text-lg font-bold mt-0.5 tabular-nums ${tones[tone]}`}>{value}</div>
       {sub && <div className="text-[10px] text-slate-400">{sub}</div>}
     </div>
   );

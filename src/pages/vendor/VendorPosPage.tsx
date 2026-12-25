@@ -345,7 +345,7 @@ export default function VendorPosPage() {
             </div>
 
             {selectedTable && (
-              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                   <div>
                     <h2 className="font-display text-lg font-bold text-slate-950">
@@ -530,15 +530,17 @@ export default function VendorPosPage() {
         {tab === 'walkin' && (
           <div className="grid lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7 space-y-4">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  value={walkinSearch}
-                  onChange={(e) => setWalkinSearch(e.target.value)}
-                  placeholder="Search menu items for quick billing..."
-                  className="w-full pl-9 pr-4 py-2 rounded-lg border border-slate-300 bg-white text-sm"
-                />
+              <div className="sticky top-20 z-10 bg-[#F6F7F9] pb-1">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={walkinSearch}
+                    onChange={(e) => setWalkinSearch(e.target.value)}
+                    placeholder="Search menu items for quick billing..."
+                    className="w-full pl-9 pr-4 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+                  />
+                </div>
               </div>
 
               <div className="grid sm:grid-cols-2 gap-3">
@@ -586,7 +588,7 @@ export default function VendorPosPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
               <h2 className="font-display text-lg font-bold text-slate-950">POS Order Ticket</h2>
 
               <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100">

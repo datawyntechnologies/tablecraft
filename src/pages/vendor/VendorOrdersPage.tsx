@@ -255,33 +255,33 @@ export default function VendorOrdersPage() {
               return (
                 <article
                   key={order.id}
-                  className={`relative bg-white border border-slate-200 rounded-xl flex flex-col justify-between overflow-hidden ${
+                  className={`bg-white border border-slate-200 rounded-xl flex flex-col justify-between overflow-hidden ${
                     selectable && selectedIds.includes(order.id) ? 'ring-2 ring-red-300 border-red-200' : ''
                   }`}
                 >
-                  {selectable && (
-                    <label className="absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/90 border border-slate-200 text-[11px] font-medium text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.includes(order.id)}
-                        onChange={() => toggleSelectOrder(order.id)}
-                        className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
-                      />
-                      Select
-                    </label>
-                  )}
                   <div>
-                    <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between">
-                      <div>
-                        <p className="font-mono text-sm font-bold text-slate-950">
-                          {order.orderNumber}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {formatOrderTypeLabel(order.orderType)}
-                          {order.orderType === 'dine_in' && order.tableNumber ? ` · Table ${order.tableNumber}` : ''}
-                          {' · '}
-                          {order.source === 'qr' ? 'Online / QR' : 'POS'}
-                        </p>
+                    <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {selectable && (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(order.id)}
+                            onChange={() => toggleSelectOrder(order.id)}
+                            className="w-4 h-4 accent-slate-900 cursor-pointer shrink-0"
+                            aria-label={`Select order ${order.orderNumber}`}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-mono text-sm font-bold text-slate-950">
+                            {order.orderNumber}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {formatOrderTypeLabel(order.orderType)}
+                            {order.orderType === 'dine_in' && order.tableNumber ? ` · Table ${order.tableNumber}` : ''}
+                            {' · '}
+                            {order.source === 'qr' ? 'Online / QR' : 'POS'}
+                          </p>
+                        </div>
                       </div>
                       <span
                         className={`text-xs font-semibold px-2.5 py-1 rounded-md capitalize ${
