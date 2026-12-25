@@ -212,6 +212,8 @@ export default function LandingPage() {
           <img
             src="/src/assets/images/hero_bistro_banner_1796549760024.jpg"
             alt={`${platform.companyName} dining and food ordering backdrop`}
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-70"
           />
@@ -345,6 +347,8 @@ export default function LandingPage() {
                           '/src/assets/images/dish_woodfire_pizza_1796549762097.jpg'
                         }
                         alt={popupCfg.title}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -486,6 +490,7 @@ export default function LandingPage() {
                         <img
                           src={imgSrc}
                           alt={offer.title}
+                          loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
@@ -579,6 +584,7 @@ export default function LandingPage() {
                             <img
                               src={v.settings.heroBannerUrl}
                               alt={`${v.settings.restaurantName} — ${v.settings.cuisineType}`}
+                              loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"

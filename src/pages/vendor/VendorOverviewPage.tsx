@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import {
@@ -201,8 +201,14 @@ function paymentBadgeClass(p: Order['paymentStatus']): string {
 }
 
 export default function VendorOverviewPage() {
-  const { vendor, orders, tables, customers, menuItems, loading, reload } = useVendorWorkspace();
+  const { vendor, orders, tables, customers, menuItems, loading, reload, ensureModules } =
+    useVendorWorkspace();
   const { user } = useAuth();
+
+  // Lazy-load the collections this dashboard needs beyond the initial pack.
+  useEffect(() => {
+    void ensureModules('customers', 'menu');
+  }, [ensureModules]);
   const [period, setPeriod] = useState<PeriodKey>('30d');
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderStatus>('all');
@@ -213,7 +219,7 @@ export default function VendorOverviewPage() {
   const analytics = useMemo(() => buildSeries(validOrders, period), [validOrders, period]);
 
   const categoryStats = useMemo(() => {
-    const menuCatById = new Map(menuItems.map((m) => [m.id, m.category]));
+    const menuById = new Map(menuItems.map((m) => [m.id, m]));
     const revByCat = new Map<string, number>();
     const ordersByCat = new Map<string, Set<string>>();
     const dishStats = new Map<
@@ -224,7 +230,7 @@ export default function VendorOverviewPage() {
     for (const o of validOrders) {
       const catsInOrder = new Set<string>();
       for (const item of o.items) {
-        const menu = menuItems.find((m) => m.id === item.menuItemId);
+        const menu = menuById.get(item.menuItemId);
         const cat = menu?.category || 'Other';
         catsInOrder.add(cat);
         revByCat.set(cat, (revByCat.get(cat) || 0) + item.lineTotal);

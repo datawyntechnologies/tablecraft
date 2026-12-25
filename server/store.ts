@@ -836,6 +836,54 @@ export async function listNotificationLogs(
   return domMany<NotificationLog>(docs as AnyDoc[]);
 }
 
+export interface NotificationLogsPage {
+  logs: NotificationLog[];
+  total: number;
+}
+
+export async function listNotificationLogsPage(
+  vendorId: string,
+  opts: {
+    page: number;
+    limit: number;
+    channel?: 'whatsapp' | 'email';
+    status?: NotificationLog['status'];
+    search?: string;
+    from?: string;
+    to?: string;
+  }
+): Promise<NotificationLogsPage> {
+  const filter: Record<string, unknown> = { vendorId };
+  if (opts.channel) filter.channel = opts.channel;
+  if (opts.status) filter.status = opts.status;
+  if (opts.from || opts.to) {
+    filter.createdAt = {
+      ...(opts.from ? { $gte: opts.from } : {}),
+      ...(opts.to ? { $lte: opts.to } : {}),
+    };
+  }
+  const search = opts.search?.trim();
+  if (search) {
+    const rx = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [
+      { recipient: rx },
+      { subject: rx },
+      { templateName: rx },
+      { messagePreview: rx },
+    ];
+  }
+  const [docs, total] = await Promise.all([
+    NotificationLogModel.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((opts.page - 1) * opts.limit)
+      .limit(opts.limit)
+      .select('vendorId orderId campaignId channel recipient subject templateName messagePreview status reason createdAt')
+      .lean(),
+    NotificationLogModel.countDocuments(filter),
+  ]);
+  return { logs: domMany<NotificationLog>(docs as AnyDoc[]), total };
+}
+
 export async function addNotificationLog(log: NotificationLog): Promise<NotificationLog> {
   await NotificationLogModel.insertMany([doc(log)], { session: ambientSession() });
   // Preserve the historical global cap (oldest-first trim beyond 5000).

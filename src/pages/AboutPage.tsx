@@ -73,6 +73,8 @@ export default function AboutPage() {
           <img
             src="/src/assets/images/hero_bistro_banner_1796549760024.jpg"
             alt={`About ${platform.companyName}`}
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-50"
           />

@@ -36,7 +36,7 @@ export function QrModal({
     try {
       const endpoint = isAdminMode
         ? `/api/admin/vendors/${vendorId}/tables`
-        : `/api/vendor/bootstrap`;
+        : `/api/vendor/bootstrap?modules=tables`;
       const data = await apiFetch<{ tables: DiningTable[] }>(endpoint);
       const list = data.tables || [];
       setTables(list);

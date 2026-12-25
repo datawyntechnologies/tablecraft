@@ -120,6 +120,8 @@ export default function RestaurantsPage() {
           <img
             src="/src/assets/images/hero_bistro_banner_1796549760024.jpg"
             alt="Restaurants directory backdrop"
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-50"
           />
@@ -296,6 +298,7 @@ export default function RestaurantsPage() {
                         <img
                           src={v.settings.heroBannerUrl}
                           alt={v.settings.restaurantName}
+                          loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"

@@ -5,6 +5,11 @@ import type { PlatformSettings, PublicPricingPayload, PublicVendorProfile } from
 
 const PLATFORM_STORAGE_KEY = 'tc_platform_cache_v1';
 const VENDORS_STORAGE_KEY = 'tc_vendors_cache_v1';
+const SAAS_STORAGE_KEY = 'tc_saas_public_cache_v1';
+const CACHE_AT_KEY = 'tc_public_cache_at_v1';
+// Public platform data is also kept live via the 'public:platform' WS room,
+// so a short freshness window is safe and avoids 3 API calls per page load.
+const CACHE_FRESH_MS = 60_000;
 
 const DEFAULT_PLATFORM: PlatformSettings = {
   companyName: 'TableCraft',
@@ -63,6 +68,38 @@ function readCachedVendors(): PublicVendorProfile[] {
   }
 }
 
+function readCachedSaasPublic(): PublicPricingPayload | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = sessionStorage.getItem(SAAS_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as PublicPricingPayload;
+  } catch {
+    return null;
+  }
+}
+
+function readCacheTimestamp(): number {
+  try {
+    const n = Number(sessionStorage.getItem(CACHE_AT_KEY));
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCacheTimestamp(): void {
+  try {
+    sessionStorage.setItem(CACHE_AT_KEY, String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function cacheIsFresh(): boolean {
+  return Date.now() - readCacheTimestamp() < CACHE_FRESH_MS;
+}
+
 interface PlatformContextValue {
   platform: PlatformSettings;
   vendors: PublicVendorProfile[];
@@ -88,7 +125,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [platform, setPlatformState] = useState<PlatformSettings>(readCachedPlatform);
   const [vendors, setVendorsState] = useState<PublicVendorProfile[]>(readCachedVendors);
   const [vendorsLoading, setVendorsLoading] = useState<boolean>(() => readCachedVendors().length === 0);
-  const [saasPublic, setSaasPublic] = useState<PublicPricingPayload | null>(null);
+  const [saasPublic, setSaasPublicState] = useState<PublicPricingPayload | null>(readCachedSaasPublic);
 
   const setPlatform = useCallback((next: PlatformSettings) => {
     setPlatformState(next);
@@ -135,6 +172,18 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const setSaasPublic = useCallback((next: PublicPricingPayload | null) => {
+    setSaasPublicState(next);
+    try {
+      if (typeof window !== 'undefined') {
+        if (next) sessionStorage.setItem(SAAS_STORAGE_KEY, JSON.stringify(next));
+        else sessionStorage.removeItem(SAAS_STORAGE_KEY);
+      }
+    } catch {
+      // ignore quota errors
+    }
+  }, []);
+
   const refreshSaasPublic = useCallback(async () => {
     try {
       const res = await fetch(apiUrl('/api/public/pricing'));
@@ -145,10 +194,18 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Pricing section simply stays hidden on failure — non-fatal.
     }
-  }, []);
+  }, [setSaasPublic]);
 
   useEffect(() => {
-    void Promise.all([refreshPlatform(), refreshVendors(), refreshSaasPublic()]);
+    // Skip the triple fetch when a fresh sessionStorage snapshot exists —
+    // the public:platform WS room keeps platform/vendors live regardless.
+    if (cacheIsFresh() && readCachedPlatform().companyName && readCachedSaasPublic()) {
+      setVendorsLoading(false);
+      return;
+    }
+    void Promise.all([refreshPlatform(), refreshVendors(), refreshSaasPublic()]).then(() => {
+      writeCacheTimestamp();
+    });
   }, [refreshPlatform, refreshVendors, refreshSaasPublic]);
 
   // Sync platform theme colors to global CSS variables used across the public site & dashboards

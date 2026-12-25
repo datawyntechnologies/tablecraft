@@ -5,6 +5,7 @@ import {
   type AuthSessionUser,
   type PermissionModuleKey,
   type SidebarModuleKey,
+  type Vendor,
 } from '../src/shared/types.js';
 import { getVendorById, getVendorRoleById, getVendorUserById } from './store.js';
 import { getEffectiveSidebarModules } from './saas.js';
@@ -65,6 +66,17 @@ export function verifySessionToken(token: string): AuthSessionUser | null {
 
 export interface AuthedRequest extends Request {
   authUser?: AuthSessionUser;
+  /** Vendor doc fetched once per request by requireVendor — reused by
+   *  permission guards and handlers to avoid duplicate DB round-trips. */
+  authVendor?: Vendor;
+}
+
+/** Vendor resolved earlier in the same request chain, if any. */
+export async function requestVendor(req: AuthedRequest, vendorId: string): Promise<Vendor | undefined> {
+  if (req.authVendor?.id === vendorId) return req.authVendor;
+  const vendor = await getVendorById(vendorId);
+  if (vendor) req.authVendor = vendor;
+  return vendor;
 }
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -99,7 +111,7 @@ export function requireVendor(req: AuthedRequest, res: Response, next: NextFunct
       res.status(403).json({ error: 'Vendor access required' });
       return;
     }
-    const vendor = await getVendorById(req.authUser.vendorId);
+    const vendor = await requestVendor(req, req.authUser.vendorId);
     if (!vendor) {
       res.status(404).json({ error: 'Vendor account not found' });
       return;
@@ -120,7 +132,7 @@ export function requireVendorModule(moduleKey: SidebarModuleKey) {
         res.status(403).json({ error: 'Vendor scope missing' });
         return;
       }
-      const vendor = await getVendorById(vendorId);
+      const vendor = await requestVendor(req, vendorId);
       if (!vendor) {
         res.status(404).json({ error: 'Vendor not found' });
         return;
@@ -170,7 +182,7 @@ export function requireVendorPermission(perm: PermissionModuleKey, action: strin
         return;
       }
       try {
-        const vendor = await getVendorById(vendorId);
+        const vendor = await requestVendor(req, vendorId);
         if (!vendor) {
           res.status(404).json({ error: 'Vendor not found' });
           return;

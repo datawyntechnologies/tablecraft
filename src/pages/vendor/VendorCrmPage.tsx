@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { ChevronLeft, ChevronRight, Mail, MessageSquare, Search, Send, Trash2, X } from 'lucide-react';
 import VendorLayout from './VendorLayout';
@@ -14,7 +14,12 @@ const PAGE_SIZE = 25;
 
 export default function VendorCrmPage() {
   const { apiFetch, can } = useAuth();
-  const { vendor, customers } = useVendorWorkspace();
+  const { vendor, customers, ensureModules, isModuleReady } = useVendorWorkspace();
+
+  useEffect(() => {
+    void ensureModules('customers');
+  }, [ensureModules]);
+
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<'all' | 'VIP' | 'Repeat' | 'New'>('all');
   const [page, setPage] = useState(1);
@@ -52,6 +57,15 @@ export default function VendorCrmPage() {
   );
 
   if (!vendor) return null;
+  if (!isModuleReady('customers')) {
+    return (
+      <VendorLayout moduleKey="crm" title="CRM & Customers">
+        <div className="flex items-center justify-center py-24">
+          <div className="w-8 h-8 rounded-full border-2 border-slate-300 border-t-slate-900 animate-spin" />
+        </div>
+      </VendorLayout>
+    );
+  }
   const cur = vendor.settings.currencySymbol;
 
   const waAdminOn = vendor.entitlements.whatsappAlerts;

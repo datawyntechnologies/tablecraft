@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Clock,
@@ -45,7 +45,12 @@ const DIETARY_LABELS: Record<DietaryType, string> = {
 
 export default function VendorMenuPage() {
   const { apiFetch, can } = useAuth();
-  const { vendor, menuItems, reload } = useVendorWorkspace();
+  const { vendor, menuItems, reload, ensureModules, isModuleReady } = useVendorWorkspace();
+
+  useEffect(() => {
+    void ensureModules('menu');
+  }, [ensureModules]);
+
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'single' | 'combo'>('all');
@@ -489,6 +494,16 @@ export default function VendorMenuPage() {
       setDeletingDish(false);
     }
   };
+
+  if (!isModuleReady('menu')) {
+    return (
+      <VendorLayout moduleKey="menu" title="Menu Management">
+        <div className="flex items-center justify-center py-24">
+          <div className="w-8 h-8 rounded-full border-2 border-slate-300 border-t-slate-900 animate-spin" />
+        </div>
+      </VendorLayout>
+    );
+  }
 
   return (
     <VendorLayout moduleKey="menu" title="Menu Management">

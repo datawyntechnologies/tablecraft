@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import {
   CreditCard,
@@ -26,7 +26,13 @@ interface PosCartLine {
 
 export default function VendorPosPage() {
   const { apiFetch, can } = useAuth();
-  const { vendor, tables, orders, bills, menuItems, reload } = useVendorWorkspace();
+  const { vendor, tables, orders, bills, menuItems, reload, ensureModules, isModuleReady } =
+    useVendorWorkspace();
+
+  // Lazy-load POS collections beyond the initial orders+tables pack.
+  useEffect(() => {
+    void ensureModules('bills', 'menu');
+  }, [ensureModules]);
 
   const [tab, setTab] = useState<'tables' | 'walkin' | 'pending' | 'bills'>('tables');
   const [selectedTable, setSelectedTable] = useState<DiningTable | null>(null);
@@ -62,6 +68,15 @@ export default function VendorPosPage() {
   const [billDeleteConfirm, setBillDeleteConfirm] = useState<{ ids: string[]; label: string } | null>(null);
 
   if (!vendor) return null;
+  if (!isModuleReady('bills') || !isModuleReady('menu')) {
+    return (
+      <VendorLayout moduleKey="pos_billing" title="POS Billing">
+        <div className="flex items-center justify-center py-24">
+          <div className="w-8 h-8 rounded-full border-2 border-slate-300 border-t-slate-900 animate-spin" />
+        </div>
+      </VendorLayout>
+    );
+  }
   const cur = vendor.settings.currencySymbol;
   const canPosCreate = can('pos', 'create');
   const canPosEdit = can('pos', 'edit');

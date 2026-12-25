@@ -39,6 +39,7 @@ export function BrandMark({
       <img
         src={logoUrl}
         alt={`${name} logo`}
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
         className={`${dims} object-contain shrink-0 border border-black/10 bg-white`}
@@ -88,6 +89,7 @@ export function DishVisual({
       <img
         src={imageUrl}
         alt={name}
+        loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}

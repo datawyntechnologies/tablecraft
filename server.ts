@@ -11,6 +11,7 @@ import {
   requireSuperAdmin,
   requireVendor,
   requireVendorPermission,
+  requestVendor,
   signSessionToken,
   verifyPassword,
   verifySessionToken,
@@ -89,6 +90,7 @@ import {
   listCustomers,
   listMenuItems,
   listNotificationLogs,
+  listNotificationLogsPage,
   listNotificationTemplates,
   listOrders,
   listPublishedReviews,
@@ -408,7 +410,7 @@ function planLimitGuard(limitKey: string, additional = 1) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
-      const vendor = await getVendorById(vendorId);
+      const vendor = await requestVendor(req, vendorId);
       if (!vendor) {
         res.status(404).json({ error: 'Vendor not found' });
         return;
@@ -1456,7 +1458,7 @@ function configureApp(app: express.Express): void {
 
   app.get('/api/vendor/bootstrap', requireVendor, async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     const perms = await actorPermissions(req.authUser!);
     const can = (m: PermissionModuleKey, a: string) =>
       perms === 'owner' || (perms[m] || []).includes(a);
@@ -1475,15 +1477,36 @@ function configureApp(app: express.Express): void {
     const logsFrom = q.logsFrom;
     const logsTo = q.logsTo;
 
+    // Optional module selection — comma-separated subset of:
+    // orders, tables, menu, bills, customers, comms (templates+logs+campaigns).
+    // vendor + subscription are always returned (layout core). Absent param =
+    // legacy full payload for backward compatibility.
+    const VENDOR_MODULES = ['orders', 'tables', 'menu', 'bills', 'customers', 'comms'] as const;
+    type VendorModuleKey = (typeof VENDOR_MODULES)[number];
+    const requestedModules = q.modules
+      ? new Set(
+          q.modules
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s): s is VendorModuleKey => (VENDOR_MODULES as readonly string[]).includes(s))
+        )
+      : null;
+    const want = (m: VendorModuleKey) => requestedModules === null || requestedModules.has(m);
+
     const [tables, menuItems, orders, bills, customers, templates, logs, campaigns, subscription, usage] = await Promise.all([
-      can('tables_qr', 'view') || can('pos', 'view') || can('orders', 'view') ? listTables(vendorId) : Promise.resolve([]),
-      can('menu', 'view') ? listMenuItems(vendorId) : Promise.resolve([]),
-      can('orders', 'view') ? listOrders(vendorId, ordersLimit, ordersBefore) : Promise.resolve([]),
-      can('pos', 'view') ? listBills(vendorId, billsLimit, billsBefore) : Promise.resolve([]),
-      can('crm', 'view') ? listCustomers(vendorId) : Promise.resolve([]),
-      can('offers', 'view') ? listNotificationTemplates(vendorId) : Promise.resolve([]),
-      can('offers', 'view') ? listNotificationLogs(vendorId, logsLimit, logsFrom, logsTo) : Promise.resolve([]),
-      can('offers', 'view') ? listCampaigns(vendorId) : Promise.resolve([]),
+      want('tables') && (can('tables_qr', 'view') || can('pos', 'view') || can('orders', 'view')) ? listTables(vendorId) : Promise.resolve([]),
+      want('menu') && can('menu', 'view') ? listMenuItems(vendorId) : Promise.resolve([]),
+      want('orders') && can('orders', 'view') ? listOrders(vendorId, ordersLimit, ordersBefore) : Promise.resolve([]),
+      want('bills') && can('pos', 'view') ? listBills(vendorId, billsLimit, billsBefore) : Promise.resolve([]),
+      want('customers') && can('crm', 'view') ? listCustomers(vendorId) : Promise.resolve([]),
+      want('comms') && can('offers', 'view') ? listNotificationTemplates(vendorId) : Promise.resolve([]),
+      // Bulk logs are only included in the legacy (unfiltered) bootstrap
+      // response. Module-scoped clients page them via
+      // /api/vendor/notification-logs instead.
+      want('comms') && requestedModules === null && can('offers', 'view')
+        ? listNotificationLogs(vendorId, logsLimit, logsFrom, logsTo)
+        : Promise.resolve([]),
+      want('comms') && can('offers', 'view') ? listCampaigns(vendorId) : Promise.resolve([]),
       getVendorSubscription(vendorId),
       getVendorUsageSummary(vendorId),
     ]);
@@ -1508,14 +1531,69 @@ function configureApp(app: express.Express): void {
         limits: eff.limits,
         usage,
       },
-      tables,
-      menuItems,
-      orders,
-      bills,
-      customers,
-      templates,
+      // Module keys are only present when requested (or when no `modules`
+      // filter was given — the legacy full response).
+      ...(requestedModules === null || want('tables') ? { tables } : {}),
+      ...(requestedModules === null || want('menu') ? { menuItems } : {}),
+      ...(requestedModules === null || want('orders') ? { orders } : {}),
+      ...(requestedModules === null || want('bills') ? { bills } : {}),
+      ...(requestedModules === null || want('customers') ? { customers } : {}),
+      ...(requestedModules === null || want('comms')
+        ? {
+            templates,
+            campaigns,
+            // `logs` only exists in the legacy full response; module clients
+            // use the paginated /api/vendor/notification-logs endpoint.
+            ...(requestedModules === null ? { logs } : {}),
+          }
+        : {}),
+    });
+  });
+
+  // Paginated notification delivery log — used by the Campaigns page.
+  app.get('/api/vendor/notification-logs', requireVendor, async (req: AuthedRequest, res) => {
+    const vendorId = req.authUser!.vendorId!;
+    if (!(await staffHasPermission(req.authUser!, 'offers', 'view'))) {
+      res.status(403).json({ error: 'You do not have "view" permission for Offers & Campaigns.', code: 'PERMISSION_DENIED' });
+      return;
+    }
+
+    const q = req.query as Record<string, string | undefined>;
+    const intParam = (v: string | undefined, dflt: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), max) : dflt;
+    };
+    const page = intParam(q.page, 1, 100000);
+    const limit = intParam(q.limit, 20, 100);
+
+    const channel = q.channel === 'whatsapp' || q.channel === 'email' ? q.channel : undefined;
+    const LOG_STATUSES = ['sent', 'skipped_admin_disabled', 'skipped_vendor_disabled', 'failed'] as const;
+    const status = LOG_STATUSES.includes(q.status as (typeof LOG_STATUSES)[number])
+      ? (q.status as (typeof LOG_STATUSES)[number])
+      : undefined;
+    const search = typeof q.search === 'string' ? q.search.slice(0, 100) : undefined;
+
+    const { logs, total } = await listNotificationLogsPage(vendorId, {
+      page,
+      limit,
+      channel,
+      status,
+      search,
+      from: q.from,
+      to: q.to,
+    });
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    res.json({
       logs,
-      campaigns,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
+      },
     });
   });
 
@@ -1713,7 +1791,7 @@ function configureApp(app: express.Express): void {
     async (req: AuthedRequest, res) => {
       const vendorId = req.authUser!.vendorId!;
       const [vendor, platformSettings] = await Promise.all([
-        getVendorById(vendorId),
+        requestVendor(req, vendorId),
         getPlatformSettings(),
       ]);
       if (!vendor) {
@@ -1765,7 +1843,7 @@ function configureApp(app: express.Express): void {
       }
       await saveLoginBrandingDraft(vendorLoginScope(vendorId), 'vendor', vendorId, content);
       const [vendor, platformSettings] = await Promise.all([
-        getVendorById(vendorId),
+        requestVendor(req, vendorId),
         getPlatformSettings(),
       ]);
       if (!vendor) {
@@ -1908,7 +1986,7 @@ function configureApp(app: express.Express): void {
   // Tenant-scoped offer redemption stats + history (vendor's own offers and
   // redemptions at their restaurant, including platform offers used there).
   app.get('/api/vendor/offers/stats', requireVendorPermission('offers', 'view', 'offers'), async (req: AuthedRequest, res) => {
-    const vendor = await getVendorById(req.authUser!.vendorId!);
+    const vendor = await requestVendor(req, req.authUser!.vendorId!);
     if (!vendor) {
       res.status(404).json({ error: 'Vendor not found' });
       return;
@@ -1934,7 +2012,7 @@ function configureApp(app: express.Express): void {
       res.status(400).json({ error: 'Category name is required.' });
       return;
     }
-    const vendor = await getVendorById(vendorId);
+    const vendor = await requestVendor(req, vendorId);
     if (!vendor) {
       res.status(404).json({ error: 'Vendor not found' });
       return;
@@ -1976,7 +2054,7 @@ function configureApp(app: express.Express): void {
       res.status(400).json({ error: 'Category name is required.' });
       return;
     }
-    const vendor = await getVendorById(vendorId);
+    const vendor = await requestVendor(req, vendorId);
     if (!vendor) {
       res.status(404).json({ error: 'Vendor not found' });
       return;
@@ -2097,7 +2175,7 @@ function configureApp(app: express.Express): void {
       item.comboItems = comboRes.items;
     }
     await addMenuItem(item);
-    let vendor = (await getVendorById(vendorId))!;
+    let vendor = (await requestVendor(req, vendorId))!;
     const existingCats = vendor.settings.menuCategories || [];
     if (!existingCats.some((c) => c.toLowerCase() === item.category.toLowerCase())) {
       const updatedV = await updateVendor(vendorId, (v) => ({
@@ -2236,7 +2314,7 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Menu item not found' });
       return;
     }
-    let vendor = (await getVendorById(vendorId))!;
+    let vendor = (await requestVendor(req, vendorId))!;
     const existingCats = vendor.settings.menuCategories || [];
     if (!existingCats.some((c) => c.toLowerCase() === updated.category.toLowerCase())) {
       const updatedV = await updateVendor(vendorId, (v) => ({
@@ -2289,7 +2367,7 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Menu item not found' });
       return;
     }
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     broadcastEvent(
       { type: 'menu:updated', vendorId, vendorSlug: vendor.slug, payload: { action: 'deleted', itemId: req.params.itemId } },
       [`vendor:${vendorId}`, `public:${vendor.slug}`]
@@ -2396,7 +2474,7 @@ function configureApp(app: express.Express): void {
       broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
     }
 
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     const statusLabel = formatStatusLabel(status);
 
     // Dispatch conditional WhatsApp / Email notifications for status progression
@@ -2462,7 +2540,7 @@ function configureApp(app: express.Express): void {
   // --- POS Billing & Walk-In / Merged Table Settlement ---
   app.post('/api/vendor/pos/orders', requireVendorPermission('pos', 'create', 'pos_billing'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     const body = req.body as {
       orderType?: OrderType;
       tableId?: string;
@@ -2651,7 +2729,7 @@ function configureApp(app: express.Express): void {
 
   app.post('/api/vendor/pos/settle', requireVendorPermission('pos', 'edit', 'pos_billing'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     const { orderIds, tableId, discountAmount, paymentMode, splitDetails } = req.body as {
       orderIds?: string[];
       tableId?: string;
@@ -2932,7 +3010,7 @@ function configureApp(app: express.Express): void {
 
   app.post('/api/vendor/campaigns', requireVendor, async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     const eff = await resolveEffectiveEntitlements(vendor);
     // Allow trigger from either Campaigns module or CRM 1-click promo
     if (!eff.sidebarModules.campaigns && !eff.sidebarModules.crm) {
@@ -3050,7 +3128,7 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Review not found' });
       return;
     }
-    const vendor = (await getVendorById(vendorId))!;
+    const vendor = (await requestVendor(req, vendorId))!;
     if (!vendor.entitlements.sidebarModules.reviews) {
       res.status(403).json({ error: 'Reviews module is disabled for this vendor.', code: 'MODULE_DISABLED' });
       return;
@@ -5531,6 +5609,10 @@ async function startLocalServer(app: express.Express, server: http.Server): Prom
         maxAge: '7d',
       })
     );
+    // dotenv/config loads .env into process.env, and Vite gives process.env
+    // VITE_* vars precedence over .env.local — which would silently point the
+    // dev client at the production API. Strip it so .env.local wins.
+    delete process.env.VITE_API_URL;
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

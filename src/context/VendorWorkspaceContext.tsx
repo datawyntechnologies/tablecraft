@@ -31,6 +31,11 @@ interface VendorWorkspaceValue {
   logs: NotificationLog[];
   campaigns: Campaign[];
   loading: boolean;
+  /** True once the given bootstrap module has been fetched at least once. */
+  isModuleReady: (key: VendorModuleKey) => boolean;
+  /** Fetch any not-yet-loaded bootstrap modules in a single request.
+   *  Safe to call on every render/mount — already-loaded keys are skipped. */
+  ensureModules: (...keys: VendorModuleKey[]) => Promise<void>;
   audioEnabled: boolean;
   setAudioEnabled: (v: boolean) => void;
   testSoundAlert: () => void;
@@ -45,6 +50,25 @@ const MAX_ORDERS_IN_MEMORY = 300;
 const MAX_BILLS_IN_MEMORY = 250;
 const MAX_LOGS_IN_MEMORY = 150;
 const SOUND_PREF_KEY = 'tc_vendor_sound_alert';
+
+/** Bootstrap module keys — must match the server's `modules` query values. */
+export type VendorModuleKey = 'orders' | 'tables' | 'menu' | 'bills' | 'customers' | 'comms';
+/** Modules fetched on initial load: layout badge (orders) + tables (tiny,
+ *  shared by orders/POS/QR/overview). Everything else is lazy. */
+const INITIAL_MODULES: VendorModuleKey[] = ['orders', 'tables'];
+
+interface BootstrapResponse {
+  vendor: Vendor;
+  tables?: DiningTable[];
+  menuItems?: MenuItem[];
+  orders?: Order[];
+  bills?: Bill[];
+  customers?: Customer[];
+  templates?: NotificationTemplate[];
+  logs?: NotificationLog[];
+  campaigns?: Campaign[];
+  subscription?: VendorSubscriptionSummary;
+}
 
 let sharedAudioCtx: AudioContext | null = null;
 let lastChimeAt = 0;
@@ -132,6 +156,15 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
   const [logs, setLogs] = useState<NotificationLog[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadedModules, setLoadedModules] = useState<ReadonlySet<VendorModuleKey>>(
+    () => new Set()
+  );
+  const inflightModulesRef = useRef<Set<VendorModuleKey>>(new Set());
+  // Synchronously-tracked keys already fetched (or in-flight) this session.
+  // Mirrors loadedModules but updates immediately, closing the gap between
+  // fetch completion and the setLoadedModules re-render that could otherwise
+  // allow a duplicate bootstrap request.
+  const fetchedModulesRef = useRef<Set<VendorModuleKey>>(new Set());
   const [latestOrderAlert, setLatestOrderAlert] = useState<OrderAlertEvent | null>(null);
   const alertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -265,40 +298,97 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
     };
   }, []);
 
-  const reload = useCallback(async () => {
-    if (!user || user.role !== 'vendor') return;
-    try {
-      const data = await apiFetch<{
-        vendor: Vendor;
-        tables: DiningTable[];
-        menuItems: MenuItem[];
-        orders: Order[];
-        bills: Bill[];
-        customers: Customer[];
-        templates: NotificationTemplate[];
-        logs: NotificationLog[];
-        campaigns: Campaign[];
-        subscription?: VendorSubscriptionSummary;
-      }>('/api/vendor/bootstrap');
+  /** Merge a bootstrap (sub)response into workspace state. Only keys present
+   *  in the payload are touched, so partial module responses never wipe
+   *  already-loaded collections. */
+  const applyBootstrapData = useCallback((data: BootstrapResponse) => {
+    if (data.vendor) {
       setVendor(data.vendor);
       setVendorState(data.vendor);
-      setSubscription(data.subscription || null);
-      setTables(data.tables);
-      setMenuItems(data.menuItems);
-      setOrders(data.orders.slice(0, MAX_ORDERS_IN_MEMORY));
-      setBills(data.bills.slice(0, MAX_BILLS_IN_MEMORY));
-      setCustomers(data.customers);
-      setTemplates(data.templates);
-      setLogs(data.logs.slice(0, MAX_LOGS_IN_MEMORY));
-      setCampaigns(data.campaigns);
+    }
+    if (data.subscription !== undefined) setSubscription(data.subscription || null);
+    if (data.tables !== undefined) setTables(data.tables);
+    if (data.menuItems !== undefined) setMenuItems(data.menuItems);
+    if (data.orders !== undefined) setOrders(data.orders.slice(0, MAX_ORDERS_IN_MEMORY));
+    if (data.bills !== undefined) setBills(data.bills.slice(0, MAX_BILLS_IN_MEMORY));
+    if (data.customers !== undefined) setCustomers(data.customers);
+    if (data.templates !== undefined) setTemplates(data.templates);
+    if (data.logs !== undefined) setLogs(data.logs.slice(0, MAX_LOGS_IN_MEMORY));
+    if (data.campaigns !== undefined) setCampaigns(data.campaigns);
+  }, [setVendorState]);
+
+  const markModulesLoaded = useCallback((keys: VendorModuleKey[]) => {
+    setLoadedModules((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+  }, []);
+
+  const fetchBootstrapModules = useCallback(
+    async (keys: VendorModuleKey[]) => {
+      const unique = Array.from(new Set(keys));
+      if (unique.length === 0) return;
+      const qs = unique.map(encodeURIComponent).join(',');
+      for (const k of unique) fetchedModulesRef.current.add(k);
+      try {
+        const data = await apiFetch<BootstrapResponse>(`/api/vendor/bootstrap?modules=${qs}`);
+        applyBootstrapData(data);
+        markModulesLoaded(unique);
+      } catch (err) {
+        for (const k of unique) fetchedModulesRef.current.delete(k);
+        throw err;
+      }
+    },
+    [apiFetch, applyBootstrapData, markModulesLoaded]
+  );
+
+  const ensureModules = useCallback(
+    async (...keys: VendorModuleKey[]) => {
+      if (!user || user.role !== 'vendor') return;
+      const missing = keys.filter(
+        (k) =>
+          !fetchedModulesRef.current.has(k) &&
+          !inflightModulesRef.current.has(k)
+      );
+      if (missing.length === 0) return;
+      for (const k of missing) inflightModulesRef.current.add(k);
+      try {
+        await fetchBootstrapModules(missing);
+      } finally {
+        for (const k of missing) inflightModulesRef.current.delete(k);
+      }
+    },
+    [user, loadedModules, fetchBootstrapModules]
+  );
+
+  const isModuleReady = useCallback(
+    (key: VendorModuleKey) => loadedModules.has(key),
+    [loadedModules]
+  );
+
+  const reload = useCallback(async () => {
+    if (!user || user.role !== 'vendor') return;
+    // Refresh only the modules already loaded — never pulls collections the
+    // current session hasn't needed. Falls back to the initial pack.
+    const keys =
+      loadedModules.size > 0
+        ? Array.from(loadedModules)
+        : INITIAL_MODULES;
+    try {
+      await fetchBootstrapModules(keys);
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, setVendorState, user]);
+  }, [user, loadedModules, fetchBootstrapModules]);
 
   useEffect(() => {
-    reload();
-  }, [reload]);
+    void ensureModules(...INITIAL_MODULES)
+      .catch(() => {
+        // Initial pack failure: pages render empty states; WS/polling still live.
+      })
+      .finally(() => setLoading(false));
+  }, [ensureModules]);
 
   const rooms = useMemo(() => (user?.vendorId ? [`vendor:${user.vendorId}`] : []), [user?.vendorId]);
 
@@ -415,6 +505,8 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
       logs,
       campaigns,
       loading,
+      isModuleReady,
+      ensureModules,
       audioEnabled,
       setAudioEnabled,
       testSoundAlert,
@@ -434,6 +526,8 @@ export function VendorWorkspaceProvider({ children }: { children: React.ReactNod
       logs,
       campaigns,
       loading,
+      isModuleReady,
+      ensureModules,
       audioEnabled,
       setAudioEnabled,
       testSoundAlert,

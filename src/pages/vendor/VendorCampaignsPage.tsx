@@ -1,13 +1,52 @@
-import React, { useState } from 'react';
-import { Mail, MessageSquare, Save, Send } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Mail, MessageSquare, Save, Search, Send } from 'lucide-react';
 import VendorLayout from './VendorLayout';
 import { useAuth } from '../../context/AuthContext';
 import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
-import type { NotificationTemplate } from '../../shared/types';
+import type { NotificationLog, NotificationTemplate } from '../../shared/types';
+
+type LogStatusFilter = 'all' | NotificationLog['status'];
+
+interface LogsPageResponse {
+  logs: NotificationLog[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasNextPage: boolean;
+    hasPreviousPage: boolean;
+  };
+}
+
+const LOG_STATUS_LABELS: Record<NotificationLog['status'], string> = {
+  sent: 'Delivered',
+  skipped_admin_disabled: 'Skipped (Admin Disabled)',
+  skipped_vendor_disabled: 'Skipped (Vendor Paused)',
+  failed: 'Failed',
+};
 
 export default function VendorCampaignsPage() {
   const { apiFetch, can } = useAuth();
-  const { vendor, campaigns, logs, templates, reload } = useVendorWorkspace();
+  const { vendor, campaigns, logs: wsLogs, templates, reload, ensureModules, isModuleReady } =
+    useVendorWorkspace();
+
+  useEffect(() => {
+    void ensureModules('comms');
+  }, [ensureModules]);
+
+  // --- Paginated notification log state ---
+  const [logPage, setLogPage] = useState(1);
+  const [logLimit, setLogLimit] = useState(20);
+  const [logChannel, setLogChannel] = useState<'all' | 'whatsapp' | 'email'>('all');
+  const [logStatus, setLogStatus] = useState<LogStatusFilter>('all');
+  const [logSearch, setLogSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [logData, setLogData] = useState<LogsPageResponse | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState('');
+  const logsAbortRef = useRef<AbortController | null>(null);
+  const logsReqIdRef = useRef(0);
 
   const [title, setTitle] = useState('');
   const [channel, setChannel] = useState<'whatsapp' | 'email'>('whatsapp');
@@ -20,9 +59,77 @@ export default function VendorCampaignsPage() {
   const [editingTpl, setEditingTpl] = useState<NotificationTemplate | null>(null);
   const [tplSubject, setTplSubject] = useState('');
   const [tplBody, setTplBody] = useState('');
-  const [logFilter, setLogFilter] = useState<'all' | 'whatsapp' | 'email'>('all');
+
+  // Debounce search input before hitting the API.
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(logSearch.trim()), 300);
+    return () => clearTimeout(t);
+  }, [logSearch]);
+
+  // Any filter change returns to page 1.
+  useEffect(() => {
+    setLogPage(1);
+  }, [debouncedSearch, logChannel, logStatus, logLimit]);
+
+  const fetchLogs = useCallback(
+    async (silent = false) => {
+      logsAbortRef.current?.abort();
+      const controller = new AbortController();
+      logsAbortRef.current = controller;
+      const reqId = ++logsReqIdRef.current;
+      if (!silent) {
+        setLogsLoading(true);
+        setLogsError('');
+      }
+      try {
+        const params = new URLSearchParams({ page: String(logPage), limit: String(logLimit) });
+        if (logChannel !== 'all') params.set('channel', logChannel);
+        if (logStatus !== 'all') params.set('status', logStatus);
+        if (debouncedSearch) params.set('search', debouncedSearch);
+        const data = await apiFetch<LogsPageResponse>(
+          `/api/vendor/notification-logs?${params.toString()}`,
+          { signal: controller.signal }
+        );
+        if (reqId !== logsReqIdRef.current) return; // stale response
+        setLogData(data);
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        if (reqId === logsReqIdRef.current && !silent) {
+          setLogsError((err as Error).message || 'Failed to load notification logs.');
+        }
+      } finally {
+        if (reqId === logsReqIdRef.current) setLogsLoading(false);
+      }
+    },
+    [apiFetch, logPage, logLimit, logChannel, logStatus, debouncedSearch]
+  );
+
+  // Initial load + refetch on filter/page change. Aborts superseded requests.
+  useEffect(() => {
+    if (!isModuleReady('comms')) return;
+    void fetchLogs();
+    return () => logsAbortRef.current?.abort();
+  }, [fetchLogs, isModuleReady]);
+
+  // Live updates: when a new notification:logged WS event lands while the
+  // user is on page 1, silently refresh so deliveries appear without polling.
+  const firstWsLogId = wsLogs[0]?.id;
+  useEffect(() => {
+    if (!isModuleReady('comms') || logPage !== 1 || !firstWsLogId) return;
+    void fetchLogs(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstWsLogId]);
 
   if (!vendor) return null;
+  if (!isModuleReady('comms')) {
+    return (
+      <VendorLayout moduleKey="campaigns" title="Campaigns (WhatsApp & Email)">
+        <div className="flex items-center justify-center py-24">
+          <div className="w-8 h-8 rounded-full border-2 border-slate-300 border-t-slate-900 animate-spin" />
+        </div>
+      </VendorLayout>
+    );
+  }
 
   const waAdminOn = vendor.entitlements.whatsappAlerts;
   const emAdminOn = vendor.entitlements.emailAlerts;
@@ -48,6 +155,8 @@ export default function VendorCampaignsPage() {
       setFeedback(
         `Campaign dispatched: ${data.campaign.sentCount} sent, ${data.campaign.skippedCount} skipped.`
       );
+      setLogPage(1);
+      void fetchLogs(true);
     } catch (err) {
       setFeedback((err as Error).message);
     } finally {
@@ -66,7 +175,8 @@ export default function VendorCampaignsPage() {
     await reload();
   };
 
-  const filteredLogs = logs.filter((l) => logFilter === 'all' || l.channel === logFilter);
+  const pag = logData?.pagination;
+  const pageLogs = logData?.logs ?? [];
 
   return (
     <VendorLayout moduleKey="campaigns" title="Campaigns (WhatsApp & Email)">
@@ -315,30 +425,90 @@ export default function VendorCampaignsPage() {
               </div>
             </div>
 
-            {/* Interactive Notification Dispatch Log Viewer */}
+            {/* Paginated Notification Dispatch Log Viewer */}
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-slate-950">
-                  Notification Dispatch Log ({filteredLogs.length})
-                </h2>
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                  {(['all', 'whatsapp', 'email'] as const).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => setLogFilter(f)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded capitalize cursor-pointer ${
-                        logFilter === f ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-600'
-                      }`}
-                    >
-                      {f}
-                    </button>
-                  ))}
+              <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="font-display text-base font-bold text-slate-950">
+                    Notification Dispatch Log{pag ? ` (${pag.total})` : ''}
+                  </h2>
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    {(['all', 'whatsapp', 'email'] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setLogChannel(f)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded capitalize cursor-pointer ${
+                          logChannel === f ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={logSearch}
+                      onChange={(e) => setLogSearch(e.target.value)}
+                      placeholder="Search recipient, template, message…"
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                  <select
+                    value={logStatus}
+                    onChange={(e) => setLogStatus(e.target.value as LogStatusFilter)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="sent">Delivered</option>
+                    <option value="skipped_admin_disabled">Skipped (Admin)</option>
+                    <option value="skipped_vendor_disabled">Skipped (Vendor)</option>
+                    <option value="failed">Failed</option>
+                  </select>
+                  <select
+                    value={logLimit}
+                    onChange={(e) => setLogLimit(Number(e.target.value))}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                  >
+                    <option value={20}>20 / page</option>
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                  </select>
                 </div>
               </div>
 
               <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
-                {filteredLogs.map((log) => (
+                {logsLoading && pageLogs.length === 0 && (
+                  <div className="p-4 space-y-3">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <div key={i} className="space-y-2 animate-pulse">
+                        <div className="h-3 w-1/3 rounded bg-slate-200" />
+                        <div className="h-3 w-2/3 rounded bg-slate-100" />
+                        <div className="h-2.5 w-1/4 rounded bg-slate-100" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {logsError && (
+                  <div className="p-8 text-center space-y-2">
+                    <p className="text-sm text-red-600">{logsError}</p>
+                    <button
+                      type="button"
+                      onClick={() => void fetchLogs()}
+                      className="text-xs font-medium text-slate-700 underline cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {!logsLoading && !logsError && pageLogs.map((log) => (
                   <div key={log.id} className="p-4 space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-slate-900 uppercase font-mono">
@@ -349,11 +519,7 @@ export default function VendorCampaignsPage() {
                           log.status === 'sent' ? 'text-emerald-700' : 'text-amber-700'
                         }`}
                       >
-                        {log.status === 'sent'
-                          ? 'Delivered'
-                          : log.status === 'skipped_admin_disabled'
-                            ? 'Skipped (Admin Disabled)'
-                            : 'Skipped (Vendor Paused)'}
+                        {LOG_STATUS_LABELS[log.status] ?? log.status}
                       </span>
                     </div>
                     <p className="text-xs text-slate-600">{log.messagePreview}</p>
@@ -362,12 +528,43 @@ export default function VendorCampaignsPage() {
                     </p>
                   </div>
                 ))}
-                {filteredLogs.length === 0 && (
+
+                {!logsLoading && !logsError && pageLogs.length === 0 && (
                   <div className="p-8 text-center text-sm text-slate-500">
-                    No notification logs recorded yet.
+                    {debouncedSearch || logChannel !== 'all' || logStatus !== 'all'
+                      ? 'No logs match the current filters.'
+                      : 'No notification logs recorded yet.'}
                   </div>
                 )}
               </div>
+
+              {pag && pag.total > 0 && (
+                <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between text-xs">
+                  <span className="text-slate-500 font-mono">
+                    Page {pag.page} of {pag.totalPages} · {pag.total} logs
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!pag.hasPreviousPage || logsLoading}
+                      onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 font-medium text-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!pag.hasNextPage || logsLoading}
+                      onClick={() => setLogPage((p) => p + 1)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 font-medium text-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Next
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

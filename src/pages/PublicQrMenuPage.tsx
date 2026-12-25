@@ -1395,6 +1395,8 @@ export default function PublicQrMenuPage() {
           <img
             src={vendor.settings.heroBannerUrl}
             alt={vendor.settings.restaurantName}
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover object-center"
           />
@@ -1891,6 +1893,8 @@ export default function PublicQrMenuPage() {
                       <img
                         src={cat.imageUrl}
                         alt={cat.name}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full rounded-full object-cover group-hover:scale-105 transition-transform duration-200"
                       />
@@ -2130,6 +2134,8 @@ export default function PublicQrMenuPage() {
                             <img
                               src={offer.imageUrl}
                               alt={offer.title}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="w-11 h-11 rounded-xl object-cover shrink-0 border border-stone-200"
                             />
@@ -3216,6 +3222,8 @@ export default function PublicQrMenuPage() {
                           <img
                             src={cat.imageUrl}
                             alt=""
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-8 h-8 rounded-lg object-cover shrink-0 border border-stone-200/70 dark:border-stone-700"
                           />

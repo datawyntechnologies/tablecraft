@@ -64,6 +64,8 @@ export function OfferPopupModal({
                 <img
                   src={popup.imageUrl}
                   alt={popup.title}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setImgError(true)}
                   className="w-full h-full object-cover"

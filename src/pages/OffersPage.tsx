@@ -59,6 +59,8 @@ export default function OffersPage() {
           <img
             src="/src/assets/images/hero_bistro_banner_1796549760024.jpg"
             alt="Special dining offers"
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-50"
           />
@@ -135,6 +137,7 @@ export default function OffersPage() {
                           <img
                             src={imgSrc}
                             alt={offer.title}
+                            loading="lazy"
                             decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"

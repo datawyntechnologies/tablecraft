@@ -4,8 +4,13 @@ import { useVendorWorkspace } from '../../context/VendorWorkspaceContext';
 import { useAuth } from '../../context/AuthContext';
 
 export default function VendorAnalyticsPage() {
-  const { vendor, orders, bills, menuItems } = useVendorWorkspace();
+  const { vendor, orders, bills, menuItems, ensureModules } = useVendorWorkspace();
   const { apiFetch, user } = useAuth();
+
+  // Lazy-load bills + menu for category/payment analytics (orders are core).
+  useEffect(() => {
+    void ensureModules('bills', 'menu');
+  }, [ensureModules]);
 
   // Record meaningful feature usage (sales analytics & reports view) — fire and forget.
   useEffect(() => {
