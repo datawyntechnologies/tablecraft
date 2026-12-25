@@ -444,7 +444,7 @@ export default function PublicQrMenuPage() {
       .then((d) => {
         if (d?.order) setTrackedOrder(d.order);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [orderParam]);
 
   const wsRooms = useMemo(() => {
@@ -1108,16 +1108,16 @@ export default function PublicQrMenuPage() {
     sub: string;
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    ...(otConfig.dineIn
-      ? [{ key: 'dine_in' as const, label: 'Dine-In', sub: `Table ${selectedTableNumber}`, icon: UtensilsCrossed }]
-      : []),
-    ...(otConfig.takeaway
-      ? [{ key: 'takeaway' as const, label: 'Takeaway', sub: `~${otConfig.estimatedPickupMins}m`, icon: Store }]
-      : []),
-    ...(otConfig.delivery
-      ? [{ key: 'delivery' as const, label: 'Delivery', sub: `~${otConfig.estimatedDeliveryMins}m`, icon: Bike }]
-      : []),
-  ];
+      ...(otConfig.dineIn
+        ? [{ key: 'dine_in' as const, label: 'Dine-In', sub: `Table ${selectedTableNumber}`, icon: UtensilsCrossed }]
+        : []),
+      ...(otConfig.takeaway
+        ? [{ key: 'takeaway' as const, label: 'Takeaway', sub: `~${otConfig.estimatedPickupMins}m`, icon: Store }]
+        : []),
+      ...(otConfig.delivery
+        ? [{ key: 'delivery' as const, label: 'Delivery', sub: `~${otConfig.estimatedDeliveryMins}m`, icon: Bike }]
+        : []),
+    ];
 
   const availablePayments: {
     key: 'cash' | 'card' | 'upi';
@@ -1125,14 +1125,14 @@ export default function PublicQrMenuPage() {
     desc: string;
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    ...(pmConfig.upi
-      ? [{ key: 'upi' as const, label: 'UPI', desc: 'Instant scan / ID', icon: Smartphone }]
-      : []),
-    ...(pmConfig.card
-      ? [{ key: 'card' as const, label: 'Card', desc: 'Debit / Credit', icon: CreditCard }]
-      : []),
-    ...(pmConfig.cash
-      ? [
+      ...(pmConfig.upi
+        ? [{ key: 'upi' as const, label: 'UPI', desc: 'Instant scan / ID', icon: Smartphone }]
+        : []),
+      ...(pmConfig.card
+        ? [{ key: 'card' as const, label: 'Card', desc: 'Debit / Credit', icon: CreditCard }]
+        : []),
+      ...(pmConfig.cash
+        ? [
           {
             key: 'cash' as const,
             label: 'Cash',
@@ -1145,8 +1145,8 @@ export default function PublicQrMenuPage() {
             icon: Banknote,
           },
         ]
-      : []),
-  ];
+        : []),
+    ];
 
   const cycleOrderMode = () => {
     if (availableOrderModes.length <= 1) return;
@@ -1162,16 +1162,15 @@ export default function PublicQrMenuPage() {
 
   const trackerTimeLabel = trackedOrder
     ? new Date(trackedOrder.updatedAt || trackedOrder.createdAt).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      })
+      hour: '2-digit',
+      minute: '2-digit',
+    })
     : '';
 
   return (
     <div
-      className={`min-h-screen w-full max-w-full overflow-x-clip transition-colors ${
-        isDark ? 'dark bg-[#121110] text-stone-100' : 'bg-[#FAF6F0] text-stone-900'
-      }`}
+      className={`min-h-screen w-full max-w-full overflow-x-clip transition-colors ${isDark ? 'dark bg-[#121110] text-stone-100' : 'bg-[#FAF6F0] text-stone-900'
+        }`}
     >
       <SeoHead
         seo={vendor.settings.seo}
@@ -1321,11 +1320,10 @@ export default function PublicQrMenuPage() {
                   key={mode.key}
                   type="button"
                   onClick={() => setOrderType(mode.key)}
-                  className={`py-1.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                    active
+                  className={`py-1.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${active
                       ? 'text-stone-950 dark:text-white'
                       : 'border-transparent text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-white'
-                  }`}
+                    }`}
                   style={active ? { borderColor: primary } : undefined}
                 >
                   <span>{mode.label}</span>
@@ -1414,11 +1412,10 @@ export default function PublicQrMenuPage() {
             type="button"
             onClick={() => setShowMobileFilterBar((s) => !s)}
             aria-label="Toggle dietary filters"
-            className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 cursor-pointer shadow-xs transition-colors ${
-              showMobileFilterBar || dietaryFilter !== 'all'
+            className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 cursor-pointer shadow-xs transition-colors ${showMobileFilterBar || dietaryFilter !== 'all'
                 ? 'text-white border-transparent'
                 : 'bg-white dark:bg-[#1C1917] border-stone-200/80 dark:border-stone-800 text-stone-700 dark:text-stone-200'
-            }`}
+              }`}
             style={
               showMobileFilterBar || dietaryFilter !== 'all'
                 ? { backgroundColor: primary }
@@ -1495,11 +1492,10 @@ export default function PublicQrMenuPage() {
                   key={mode.key}
                   type="button"
                   onClick={() => setOrderType(mode.key)}
-                  className={`min-w-0 min-h-[46px] px-2 py-1.5 rounded-xl border text-center transition-colors cursor-pointer ${
-                    active
+                  className={`min-w-0 min-h-[46px] px-2 py-1.5 rounded-xl border text-center transition-colors cursor-pointer ${active
                       ? 'text-white border-transparent shadow-xs'
                       : 'bg-[#FAF6F0] dark:bg-stone-800/70 border-stone-200/70 dark:border-stone-700 text-stone-800 dark:text-stone-200'
-                  }`}
+                    }`}
                   style={active ? { backgroundColor: primary } : undefined}
                 >
                   <div className="flex items-center justify-center gap-1 font-display text-xs font-bold whitespace-nowrap min-w-0">
@@ -1507,9 +1503,8 @@ export default function PublicQrMenuPage() {
                     <span className="truncate">{mode.label}</span>
                   </div>
                   <p
-                    className={`text-[10px] truncate ${
-                      active ? 'text-white/90' : 'text-stone-500 dark:text-stone-400'
-                    }`}
+                    className={`text-[10px] truncate ${active ? 'text-white/90' : 'text-stone-500 dark:text-stone-400'
+                      }`}
                   >
                     {mode.sub}
                   </p>
@@ -1594,255 +1589,249 @@ export default function PublicQrMenuPage() {
               </div>
             ) : (
               <>
-              <div className="grid lg:grid-cols-12 gap-6 items-center">
-                {/* Vertical Timeline Stepper */}
-                <div className="lg:col-span-7 space-y-0">
-                  {trackerSteps.map((st, idx) => {
-                    const currentIndex = trackerSteps.findIndex((s) => s.key === trackedOrder.status);
-                    const done = idx < currentIndex || trackedOrder.status === 'completed';
-                    const active = idx === currentIndex && trackedOrder.status !== 'completed';
-                    const isLast = idx === trackerSteps.length - 1;
-                    return (
-                      <div key={st.key} className="flex gap-3.5 relative">
-                        <div className="flex flex-col items-center">
-                          <div
-                            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all ${
-                              done
-                                ? 'bg-emerald-500 text-white'
-                                : active
-                                  ? 'bg-[var(--tc-primary)] text-white ring-4 ring-orange-500/20'
-                                  : 'bg-stone-200 dark:bg-stone-800 text-stone-400'
-                            }`}
-                          >
-                            {done ? (
-                              <Check className="w-4 h-4" />
-                            ) : active ? (
-                              <Truck className="w-4 h-4" />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-current" />
+                <div className="grid lg:grid-cols-12 gap-6 items-center">
+                  {/* Vertical Timeline Stepper */}
+                  <div className="lg:col-span-7 space-y-0">
+                    {trackerSteps.map((st, idx) => {
+                      const currentIndex = trackerSteps.findIndex((s) => s.key === trackedOrder.status);
+                      const done = idx < currentIndex || trackedOrder.status === 'completed';
+                      const active = idx === currentIndex && trackedOrder.status !== 'completed';
+                      const isLast = idx === trackerSteps.length - 1;
+                      return (
+                        <div key={st.key} className="flex gap-3.5 relative">
+                          <div className="flex flex-col items-center">
+                            <div
+                              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all ${done
+                                  ? 'bg-emerald-500 text-white'
+                                  : active
+                                    ? 'bg-[var(--tc-primary)] text-white ring-4 ring-orange-500/20'
+                                    : 'bg-stone-200 dark:bg-stone-800 text-stone-400'
+                                }`}
+                            >
+                              {done ? (
+                                <Check className="w-4 h-4" />
+                              ) : active ? (
+                                <Truck className="w-4 h-4" />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-current" />
+                              )}
+                            </div>
+                            {!isLast && (
+                              <div
+                                className={`w-0.5 h-8 my-1 ${done ? 'bg-emerald-400' : 'bg-stone-200 dark:bg-stone-800'
+                                  }`}
+                              />
                             )}
                           </div>
-                          {!isLast && (
-                            <div
-                              className={`w-0.5 h-8 my-1 ${
-                                done ? 'bg-emerald-400' : 'bg-stone-200 dark:bg-stone-800'
-                              }`}
-                            />
-                          )}
-                        </div>
 
-                        <div className="pb-5">
-                          <p
-                            className={`text-sm font-bold leading-tight ${
-                              done || active
-                                ? 'text-stone-950 dark:text-white'
-                                : 'text-stone-400 dark:text-stone-500'
-                            }`}
-                          >
-                            {st.label}
-                          </p>
-                          <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                            {done || active ? `${st.subtitle} · ${trackerTimeLabel}` : st.subtitle}
-                          </p>
+                          <div className="pb-5">
+                            <p
+                              className={`text-sm font-bold leading-tight ${done || active
+                                  ? 'text-stone-950 dark:text-white'
+                                  : 'text-stone-400 dark:text-stone-500'
+                                }`}
+                            >
+                              {st.label}
+                            </p>
+                            <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                              {done || active ? `${st.subtitle} · ${trackerTimeLabel}` : st.subtitle}
+                            </p>
+                          </div>
                         </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right / Bottom Warm Amber ETA Card */}
+                  <div className="lg:col-span-5 space-y-3">
+                    <div className="rounded-2xl bg-[var(--tc-primary-soft)] dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900 p-4 flex items-center gap-3.5">
+                      <div className="w-11 h-11 rounded-full bg-[var(--tc-primary)]/15 text-[var(--tc-primary)] flex items-center justify-center shrink-0">
+                        <Clock className="w-5 h-5" />
                       </div>
-                    );
-                  })}
-                </div>
-
-                {/* Right / Bottom Warm Amber ETA Card */}
-                <div className="lg:col-span-5 space-y-3">
-                  <div className="rounded-2xl bg-[var(--tc-primary-soft)] dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900 p-4 flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-full bg-[var(--tc-primary)]/15 text-[var(--tc-primary)] flex items-center justify-center shrink-0">
-                      <Clock className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <p className="font-display text-sm font-bold text-stone-950 dark:text-white">
-                        {trackedOrder.status === 'completed'
-                          ? 'Order completed!'
-                          : trackedOrder.status === 'ready'
-                            ? trackedOrder.orderType === 'delivery'
-                              ? 'Your food is on the way!'
-                              : 'Your order is ready!'
-                            : 'Your food is being prepared!'}
-                      </p>
-                      <p className="text-xs text-stone-600 dark:text-stone-300 mt-0.5">
-                        {trackedOrder.status === 'completed'
-                          ? 'Thank you for ordering with us.'
-                          : `Estimated time: ~${etaMinutes} mins`}
-                      </p>
+                      <div>
+                        <p className="font-display text-sm font-bold text-stone-950 dark:text-white">
+                          {trackedOrder.status === 'completed'
+                            ? 'Order completed!'
+                            : trackedOrder.status === 'ready'
+                              ? trackedOrder.orderType === 'delivery'
+                                ? 'Your food is on the way!'
+                                : 'Your order is ready!'
+                              : 'Your food is being prepared!'}
+                        </p>
+                        <p className="text-xs text-stone-600 dark:text-stone-300 mt-0.5">
+                          {trackedOrder.status === 'completed'
+                            ? 'Thank you for ordering with us.'
+                            : `Estimated time: ~${etaMinutes} mins`}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Customer Order Cancellation */}
-              {(trackedOrder.status === 'placed' || trackedOrder.status === 'preparing') && (
-                <div className="rounded-2xl border border-red-200/80 dark:border-red-900 bg-red-50/50 dark:bg-red-950/20 p-4 sm:p-5 space-y-3">
-                  {!cancelOpen ? (
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-bold text-stone-950 dark:text-white">
-                          Need to cancel?
-                        </p>
-                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                          You can cancel while the order is still awaiting preparation.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setCancelOpen(true)}
-                        className="px-5 py-2.5 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 text-sm font-bold hover:bg-red-100 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
-                      >
-                        Cancel Order
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div>
-                        <p className="text-sm font-bold text-stone-950 dark:text-white">
-                          Why are you cancelling?
-                        </p>
-                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                          This helps the restaurant improve. Cancellation is instant.
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {CANCEL_REASONS.map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            onClick={() => setCancelReason(r)}
-                            className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${
-                              cancelReason === r
-                                ? 'text-white border-transparent'
-                                : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-stone-300'
-                            }`}
-                            style={cancelReason === r ? { backgroundColor: '#DC2626' } : undefined}
-                          >
-                            {r}
-                          </button>
-                        ))}
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={cancelDetails}
-                        onChange={(e) => setCancelDetails(e.target.value)}
-                        maxLength={200}
-                        placeholder="Additional details (optional)"
-                        className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
-                      />
-                      {cancelError && (
-                        <p className="text-xs text-red-600 dark:text-red-400">{cancelError}</p>
-                      )}
-                      <div className="flex items-center gap-2.5">
+                {/* Customer Order Cancellation */}
+                {(trackedOrder.status === 'placed' || trackedOrder.status === 'preparing') && (
+                  <div className="rounded-2xl border border-red-200/80 dark:border-red-900 bg-red-50/50 dark:bg-red-950/20 p-4 sm:p-5 space-y-3">
+                    {!cancelOpen ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-bold text-stone-950 dark:text-white">
+                            Need to cancel?
+                          </p>
+                          <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                            You can cancel while the order is still awaiting preparation.
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          disabled={!cancelReason || cancelBusy}
-                          onClick={submitOrderCancellation}
-                          className="px-5 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+                          onClick={() => setCancelOpen(true)}
+                          className="px-5 py-2.5 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 text-sm font-bold hover:bg-red-100 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
                         >
-                          {cancelBusy ? 'Cancelling...' : 'Confirm Cancellation'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={cancelBusy}
-                          onClick={() => {
-                            setCancelOpen(false);
-                            setCancelError('');
-                          }}
-                          className="px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 text-sm font-semibold text-stone-600 dark:text-stone-300 cursor-pointer"
-                        >
-                          Keep Order
+                          Cancel Order
                         </button>
                       </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* Post-Delivery Rating & Review */}
-              {trackedOrder.status === 'completed' && (
-                <div className="rounded-2xl border border-amber-200/80 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 p-4 sm:p-5 space-y-3">
-                  {trackedOrder.rating || ratingDone ? (
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                        <CheckCircle2 className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-bold text-stone-950 dark:text-white">
-                          Thanks for your feedback!
-                        </p>
-                        <div className="flex items-center gap-1 mt-0.5">
-                          {[1, 2, 3, 4, 5].map((n) => (
-                            <Star
-                              key={n}
-                              className={`w-3.5 h-3.5 ${
-                                n <= (trackedOrder.rating || ratingStars)
-                                  ? 'text-amber-500 fill-amber-500'
-                                  : 'text-stone-300 dark:text-stone-600'
-                              }`}
-                            />
+                    ) : (
+                      <>
+                        <div>
+                          <p className="text-sm font-bold text-stone-950 dark:text-white">
+                            Why are you cancelling?
+                          </p>
+                          <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                            This helps the restaurant improve. Cancellation is instant.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {CANCEL_REASONS.map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => setCancelReason(r)}
+                              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${cancelReason === r
+                                  ? 'text-white border-transparent'
+                                  : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-stone-300'
+                                }`}
+                              style={cancelReason === r ? { backgroundColor: '#DC2626' } : undefined}
+                            >
+                              {r}
+                            </button>
                           ))}
-                          <span className="text-xs font-semibold text-stone-600 dark:text-stone-300 ml-1">
-                            {trackedOrder.rating || ratingStars}/5
-                          </span>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={cancelDetails}
+                          onChange={(e) => setCancelDetails(e.target.value)}
+                          maxLength={200}
+                          placeholder="Additional details (optional)"
+                          className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                        />
+                        {cancelError && (
+                          <p className="text-xs text-red-600 dark:text-red-400">{cancelError}</p>
+                        )}
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            disabled={!cancelReason || cancelBusy}
+                            onClick={submitOrderCancellation}
+                            className="px-5 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {cancelBusy ? 'Cancelling...' : 'Confirm Cancellation'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={cancelBusy}
+                            onClick={() => {
+                              setCancelOpen(false);
+                              setCancelError('');
+                            }}
+                            className="px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-700 text-sm font-semibold text-stone-600 dark:text-stone-300 cursor-pointer"
+                          >
+                            Keep Order
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Post-Delivery Rating & Review */}
+                {trackedOrder.status === 'completed' && (
+                  <div className="rounded-2xl border border-amber-200/80 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 p-4 sm:p-5 space-y-3">
+                    {trackedOrder.rating || ratingDone ? (
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                          <CheckCircle2 className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-bold text-stone-950 dark:text-white">
+                            Thanks for your feedback!
+                          </p>
+                          <div className="flex items-center gap-1 mt-0.5">
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <Star
+                                key={n}
+                                className={`w-3.5 h-3.5 ${n <= (trackedOrder.rating || ratingStars)
+                                    ? 'text-amber-500 fill-amber-500'
+                                    : 'text-stone-300 dark:text-stone-600'
+                                  }`}
+                              />
+                            ))}
+                            <span className="text-xs font-semibold text-stone-600 dark:text-stone-300 ml-1">
+                              {trackedOrder.rating || ratingStars}/5
+                            </span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div>
-                        <p className="text-sm font-bold text-stone-950 dark:text-white">
-                          How was your order?
-                        </p>
-                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                          Rate your experience and help us improve.
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => setRatingStars(n)}
-                            className="p-1 cursor-pointer"
-                            aria-label={`Rate ${n} star${n > 1 ? 's' : ''}`}
-                          >
-                            <Star
-                              className={`w-7 h-7 transition-colors ${
-                                n <= ratingStars
-                                  ? 'text-amber-500 fill-amber-500'
-                                  : 'text-stone-300 dark:text-stone-600 hover:text-amber-400'
-                              }`}
-                            />
-                          </button>
-                        ))}
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={ratingText}
-                        onChange={(e) => setRatingText(e.target.value)}
-                        maxLength={500}
-                        placeholder="Share your experience (optional)"
-                        className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
-                      />
-                      {ratingError && (
-                        <p className="text-xs text-red-600 dark:text-red-400">{ratingError}</p>
-                      )}
-                      <button
-                        type="button"
-                        disabled={ratingStars < 1 || ratingBusy}
-                        onClick={submitOrderRating}
-                        className="px-5 py-2.5 rounded-xl text-white text-sm font-bold cursor-pointer disabled:opacity-50"
-                        style={{ backgroundColor: primary }}
-                      >
-                        {ratingBusy ? 'Submitting...' : 'Submit Review'}
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+                    ) : (
+                      <>
+                        <div>
+                          <p className="text-sm font-bold text-stone-950 dark:text-white">
+                            How was your order?
+                          </p>
+                          <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                            Rate your experience and help us improve.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setRatingStars(n)}
+                              className="p-1 cursor-pointer"
+                              aria-label={`Rate ${n} star${n > 1 ? 's' : ''}`}
+                            >
+                              <Star
+                                className={`w-7 h-7 transition-colors ${n <= ratingStars
+                                    ? 'text-amber-500 fill-amber-500'
+                                    : 'text-stone-300 dark:text-stone-600 hover:text-amber-400'
+                                  }`}
+                              />
+                            </button>
+                          ))}
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={ratingText}
+                          onChange={(e) => setRatingText(e.target.value)}
+                          maxLength={500}
+                          placeholder="Share your experience (optional)"
+                          className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-sm"
+                        />
+                        {ratingError && (
+                          <p className="text-xs text-red-600 dark:text-red-400">{ratingError}</p>
+                        )}
+                        <button
+                          type="button"
+                          disabled={ratingStars < 1 || ratingBusy}
+                          onClick={submitOrderRating}
+                          className="px-5 py-2.5 rounded-xl text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: primary }}
+                        >
+                          {ratingBusy ? 'Submitting...' : 'Submit Review'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -1865,11 +1854,10 @@ export default function PublicQrMenuPage() {
                   key={t.key}
                   type="button"
                   onClick={() => setTypeFilter(t.key as typeof typeFilter)}
-                  className={`min-h-[34px] px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer border transition-colors shrink-0 ${
-                    active
+                  className={`min-h-[34px] px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer border transition-colors shrink-0 ${active
                       ? 'text-white border-transparent shadow-xs'
                       : 'bg-white dark:bg-[#1C1917] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300 hover:border-stone-300'
-                  }`}
+                    }`}
                   style={active ? { backgroundColor: primary } : undefined}
                 >
                   {t.label}
@@ -1880,9 +1868,8 @@ export default function PublicQrMenuPage() {
 
           {/* Dietary Filter Strip (Always visible on desktop, toggleable/always-reachable on mobile) */}
           <div
-            className={`${
-              showMobileFilterBar ? 'flex' : 'hidden sm:flex'
-            } w-full max-w-full items-center gap-2 overflow-x-auto pb-1`}
+            className={`${showMobileFilterBar ? 'flex' : 'hidden sm:flex'
+              } w-full max-w-full items-center gap-2 overflow-x-auto pb-1`}
           >
             {[
               { key: 'all', label: 'All' },
@@ -1897,11 +1884,10 @@ export default function PublicQrMenuPage() {
                   key={d.key}
                   type="button"
                   onClick={() => setDietaryFilter(d.key as typeof dietaryFilter)}
-                  className={`min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer border transition-colors shrink-0 ${
-                    active
+                  className={`min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer border transition-colors shrink-0 ${active
                       ? 'text-white border-transparent shadow-xs'
                       : 'bg-white dark:bg-[#1C1917] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300 hover:border-stone-300'
-                  }`}
+                    }`}
                   style={active ? { backgroundColor: primary } : undefined}
                 >
                   {d.label}
@@ -1923,9 +1909,8 @@ export default function PublicQrMenuPage() {
                   className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer group"
                 >
                   <div
-                    className={`w-15 h-15 sm:w-16 sm:h-16 rounded-full p-0.5 bg-white dark:bg-stone-900 shadow-xs overflow-hidden transition-all ${
-                      active ? 'ring-2 ring-offset-2 ring-offset-[#FAF6F0] dark:ring-offset-[#121110]' : 'opacity-85 group-hover:opacity-100'
-                    }`}
+                    className={`w-15 h-15 sm:w-16 sm:h-16 rounded-full p-0.5 bg-white dark:bg-stone-900 shadow-xs overflow-hidden transition-all ${active ? 'ring-2 ring-offset-2 ring-offset-[#FAF6F0] dark:ring-offset-[#121110]' : 'opacity-85 group-hover:opacity-100'
+                      }`}
                     style={active ? { ['--tw-ring-color' as string]: primary } : undefined}
                   >
                     {cat.imageUrl ? (
@@ -1944,11 +1929,10 @@ export default function PublicQrMenuPage() {
                     )}
                   </div>
                   <span
-                    className={`text-[11px] sm:text-xs font-semibold max-w-[76px] sm:max-w-[92px] truncate ${
-                      active
+                    className={`text-[11px] sm:text-xs font-semibold max-w-[76px] sm:max-w-[92px] truncate ${active
                         ? 'text-stone-950 dark:text-white font-bold'
                         : 'text-stone-600 dark:text-stone-400'
-                    }`}
+                      }`}
                     style={active ? { color: primary } : undefined}
                   >
                     {cat.name}
@@ -1979,9 +1963,8 @@ export default function PublicQrMenuPage() {
                 return (
                   <article
                     key={dish.id}
-                    className={`min-w-0 group rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] overflow-hidden flex flex-col justify-between shadow-xs hover:shadow-md transition-all ${
-                      !orderable ? 'opacity-60' : ''
-                    }`}
+                    className={`min-w-0 group rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1917] overflow-hidden flex flex-col justify-between shadow-xs hover:shadow-md transition-all ${!orderable ? 'opacity-60' : ''
+                      }`}
                   >
                     {/* Tap target for the product detail sheet — the Add
                         controls live outside this area so they never trigger it. */}
@@ -2162,11 +2145,10 @@ export default function PublicQrMenuPage() {
                     return (
                       <div
                         key={offer.id}
-                        className={`w-[260px] shrink-0 sm:w-auto sm:shrink min-w-0 snap-start rounded-2xl border p-3.5 bg-white dark:bg-[#1C1917] flex items-center justify-between gap-3 ${
-                          isApplied
+                        className={`w-[260px] shrink-0 sm:w-auto sm:shrink min-w-0 snap-start rounded-2xl border p-3.5 bg-white dark:bg-[#1C1917] flex items-center justify-between gap-3 ${isApplied
                             ? 'border-emerald-500 ring-1 ring-emerald-500/30'
                             : 'border-stone-200/80 dark:border-stone-800'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           {offer.imageUrl ? (
@@ -2211,11 +2193,10 @@ export default function PublicQrMenuPage() {
                               applyPromoCode(offer.code);
                             }
                           }}
-                          className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors ${
-                            isApplied
+                          className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors ${isApplied
                               ? 'bg-emerald-600 text-white'
                               : 'bg-[#FAF6F0] dark:bg-stone-800 text-stone-900 dark:text-stone-100 hover:bg-stone-200'
-                          }`}
+                            }`}
                         >
                           {isApplied ? 'Applied' : 'Apply'}
                         </button>
@@ -2538,9 +2519,8 @@ export default function PublicQrMenuPage() {
                       aria-label={`${n} stars`}
                     >
                       <Star
-                        className={`w-6 h-6 transition-colors ${
-                          n <= fbRating ? 'text-amber-500 fill-amber-500' : 'text-stone-300 dark:text-stone-600'
-                        }`}
+                        className={`w-6 h-6 transition-colors ${n <= fbRating ? 'text-amber-500 fill-amber-500' : 'text-stone-300 dark:text-stone-600'
+                          }`}
                       />
                     </button>
                   ))}
@@ -2932,11 +2912,10 @@ export default function PublicQrMenuPage() {
                         key={mode.key}
                         type="button"
                         onClick={() => setOrderType(mode.key)}
-                        className={`min-h-[42px] min-w-0 py-2 px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                          active
+                        className={`min-h-[42px] min-w-0 py-2 px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${active
                             ? 'text-white border-transparent'
                             : 'border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200'
-                        }`}
+                          }`}
                         style={active ? { backgroundColor: primary } : undefined}
                       >
                         <mode.icon className="w-3.5 h-3.5 shrink-0" />
@@ -2988,11 +2967,10 @@ export default function PublicQrMenuPage() {
                         key={pm.key}
                         type="button"
                         onClick={() => setPaymentMethod(pm.key)}
-                        className={`min-w-0 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                          active
+                        className={`min-w-0 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${active
                             ? 'text-white border-transparent'
                             : 'border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200'
-                        }`}
+                          }`}
                         style={active ? { backgroundColor: primary } : undefined}
                       >
                         <div className="flex items-center gap-1.5 text-xs font-bold min-w-0">
@@ -3000,9 +2978,8 @@ export default function PublicQrMenuPage() {
                           <span className="truncate">{pm.label}</span>
                         </div>
                         <p
-                          className={`text-[10px] mt-0.5 truncate ${
-                            active ? 'text-white/85' : 'text-stone-500 dark:text-stone-400'
-                          }`}
+                          className={`text-[10px] mt-0.5 truncate ${active ? 'text-white/85' : 'text-stone-500 dark:text-stone-400'
+                            }`}
                         >
                           {pm.desc}
                         </p>
@@ -3183,24 +3160,39 @@ export default function PublicQrMenuPage() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: reduceMotion ? 0 : 0.3, delay: 0.4 }}
-          className={`fixed top-1/2 z-40 -translate-y-1/2 flex items-center gap-1 rounded-full border border-stone-200/90 dark:border-stone-800 bg-white/95 dark:bg-[#1C1917]/95 backdrop-blur-md pl-2.5 pr-3 py-2 shadow-lg cursor-pointer transition-[left] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-            catDrawerOpen
+          className={`fixed top-1/2 z-40 -translate-y-1/2 flex flex-col items-center justify-center gap-2 rounded-r-xl border border-l-0 border-stone-200/90 dark:border-stone-800 bg-white/95 dark:bg-[#1C1917]/95 backdrop-blur-md px-2 py-3 shadow-lg cursor-pointer transition-[left] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${catDrawerOpen
               ? 'left-[calc(172px+env(safe-area-inset-left))] sm:left-[calc(184px+env(safe-area-inset-left))] md:left-[calc(196px+env(safe-area-inset-left))]'
-              : 'left-[max(0.75rem,env(safe-area-inset-left))]'
-          }`}
+              : 'left-[0]'
+            }`}
         >
+
           <motion.span
-            animate={catDrawerOpen ? { rotate: 180 } : { rotate: 0, x: [0, 3, 0] }}
+            animate={
+              catDrawerOpen
+                ? { rotate: 180 }
+                : reduceMotion
+                  ? { rotate: 0, x: 0 }
+                  : { rotate: 0, x: [0, 3, 0] }
+            }
             transition={
               catDrawerOpen || reduceMotion
-                ? { duration: 0.25 }
-                : { duration: 2.4, repeat: Infinity, ease: 'easeInOut' }
+                ? { duration: reduceMotion ? 0 : 0.25 }
+                : {
+                  duration: 2.4,
+                  repeat: Infinity,
+                  ease: 'easeInOut',
+                }
             }
             className="flex items-center"
           >
             <ChevronRight className="w-4 h-4 text-stone-700 dark:text-stone-300" />
           </motion.span>
-          <span className="text-[10px] font-bold tracking-[0.14em] text-stone-700 dark:text-stone-300">
+
+          {/* Vertical category text */}
+          <span
+            className="text-[10px] font-bold tracking-[0.14em] text-stone-700 dark:text-stone-300"
+            style={{ writingMode: 'vertical-rl' }}
+          >
             CATEGORIES
           </span>
         </motion.button>
@@ -3262,11 +3254,10 @@ export default function PublicQrMenuPage() {
                           />
                         )}
                         <span
-                          className={`absolute inset-0 rounded-full overflow-hidden transition-shadow duration-200 ${
-                            active
+                          className={`absolute inset-0 rounded-full overflow-hidden transition-shadow duration-200 ${active
                               ? 'shadow-md'
                               : 'border border-stone-200/80 dark:border-stone-700 group-hover:border-stone-300 dark:group-hover:border-stone-600'
-                          }`}
+                            }`}
                         >
                           {cat.imageUrl ? (
                             <img
@@ -3275,9 +3266,8 @@ export default function PublicQrMenuPage() {
                               loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
-                              className={`w-full h-full object-cover transition-transform duration-200 ${
-                                active ? 'scale-105' : 'group-hover:scale-105'
-                              }`}
+                              className={`w-full h-full object-cover transition-transform duration-200 ${active ? 'scale-105' : 'group-hover:scale-105'
+                                }`}
                             />
                           ) : (
                             <span className="w-full h-full bg-stone-100 dark:bg-stone-800 flex items-center justify-center">
@@ -3287,11 +3277,10 @@ export default function PublicQrMenuPage() {
                         </span>
                       </span>
                       <span
-                        className={`text-center text-[11px] leading-tight font-semibold px-0.5 break-words transition-colors ${
-                          active
+                        className={`text-center text-[11px] leading-tight font-semibold px-0.5 break-words transition-colors ${active
                             ? 'font-bold'
                             : 'text-stone-600 dark:text-stone-400 group-hover:text-stone-900 dark:group-hover:text-stone-200'
-                        }`}
+                          }`}
                         style={active ? { color: primary } : undefined}
                       >
                         {cat.name === 'All' ? 'All Items' : cat.name}
