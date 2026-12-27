@@ -125,6 +125,31 @@ function pruneExpiredIntents(): void {
   }).catch(() => {});
   // Release offer redemption slots held by dead payment sessions.
   void releaseStaleReservations().catch(() => {});
+  // Recover intents stuck in 'processing' past their expiry — a crashed or
+  // abandoned verification must never hold a coupon reservation forever.
+  void sweepStaleProcessingIntents().catch(() => {});
+}
+
+/**
+ * Intents in 'processing' whose expiry has passed can never complete
+ * (verify rejects expired intents), so delete them and release any offer
+ * redemption reserved against them.
+ */
+async function sweepStaleProcessingIntents(limit = 100): Promise<number> {
+  const stale = (await PaymentIntentModel.find({
+    status: 'processing',
+    expiresAt: { $lt: new Date() },
+  })
+    .select({ _id: 1 })
+    .limit(limit)
+    .lean()) as unknown as { _id: string }[];
+  let swept = 0;
+  for (const intent of stale) {
+    await PaymentIntentModel.deleteOne({ _id: intent._id, status: 'processing' }).catch(() => {});
+    await releaseOfferRedemption(intent._id).catch(() => {});
+    swept += 1;
+  }
+  return swept;
 }
 
 function resolveCurrencyCode(symbol: string): string {
@@ -301,7 +326,8 @@ export function resolveOrderLines(
 
 export async function computeVendorOrderDraft(
   vendor: Vendor,
-  body: PublicOrderRequestBody
+  body: PublicOrderRequestBody,
+  customerSession?: { id: string } | null
 ): Promise<{ draft?: ComputedOrderDraft; error?: string; status?: number }> {
   if (!body.customerName?.trim()) {
     return { error: 'Please enter your name to place the order.', status: 400 };
@@ -377,6 +403,7 @@ export async function computeVendorOrderDraft(
       customerName: body.customerName,
       customerPhone: body.customerPhone,
       customerEmail: body.customerEmail,
+      customerSessionId: customerSession?.id,
     };
     const customerId = await resolveCustomerId(vendor.id, identityInput);
     const check = await validateOfferForCustomer({
@@ -574,18 +601,22 @@ export async function createGatewayIntent(
     if (!offer) {
       throw new OfferLimitError('This offer is no longer available. Please remove the promo code and try again.');
     }
-    const identity =
-      draft.offerIdentity ||
-      buildCustomerIdentity({
-        customerName: draft.customerName,
-        customerPhone: draft.customerPhone,
-        customerEmail: draft.customerEmail,
-        customerId: await resolveCustomerId(vendor.id, {
+    // The draft-time identity was built before the customer session was
+    // resolved — always rebuild it here so the persistent-session identifier
+    // is included in the per-customer limit check.
+    const identity = buildCustomerIdentity({
+      customerName: draft.customerName,
+      customerPhone: draft.customerPhone,
+      customerEmail: draft.customerEmail,
+      customerId:
+        draft.offerIdentity?.customerId ||
+        (await resolveCustomerId(vendor.id, {
           customerName: draft.customerName,
           customerPhone: draft.customerPhone,
           customerEmail: draft.customerEmail,
-        }),
-      });
+        })),
+      customerSessionId: draft.customerSessionId,
+    });
     const reservation = await reserveOfferRedemption({
       offer,
       vendor,
@@ -982,18 +1013,19 @@ export async function finalizePublicOrder(params: {
         if (!offer) {
           throw new OfferLimitError('This offer is no longer available. Please remove the promo code and try again.');
         }
-        const identity =
-          draft.offerIdentity ||
-          buildCustomerIdentity({
-            customerName: draft.customerName,
-            customerPhone: draft.customerPhone,
-            customerEmail: draft.customerEmail,
-            customerId: await resolveCustomerId(vendor.id, {
+        const identity = buildCustomerIdentity({
+          customerName: draft.customerName,
+          customerPhone: draft.customerPhone,
+          customerEmail: draft.customerEmail,
+          customerId:
+            draft.offerIdentity?.customerId ||
+            (await resolveCustomerId(vendor.id, {
               customerName: draft.customerName,
               customerPhone: draft.customerPhone,
               customerEmail: draft.customerEmail,
-            }),
-          });
+            })),
+          customerSessionId: draft.customerSessionId,
+        });
         const reservation = await reserveOfferRedemption({
           offer,
           vendor,

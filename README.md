@@ -30,6 +30,12 @@ Multi-tenant restaurant SaaS / POS platform. Restaurant owners get branded QR me
   cash or verified online payment (Razorpay/Stripe payment intent + verify)
 - Live order tracking with per-order-type status steps, order cancellation,
   and post-completion rating & review
+- **Customer order continuity** — persistent per-vendor guest sessions
+  (`tcs_` bearer token in `localStorage` + HttpOnly `tc_cs` cookie, only the
+  SHA-256 hash stored server-side, 30-day sliding expiry) let customers close
+  the browser and recover orders via **My Orders**; each order also gets a
+  one-time `tkt_` tracking token for secure cross-device recovery (`?track=`);
+  dine-in orders share an atomic per-table `diningSessionId` epoch
 - Reviews are only accepted for **completed orders**, are deduplicated per
   order, and stay `pending` until the vendor approves them
 - SEO controls per vendor (meta title/description/keywords, OpenGraph tags,
@@ -159,6 +165,9 @@ npx tsx scripts/test-offer-redemptions.ts # Offer redemption limits & slot relea
 npx tsx scripts/test-combo-draft.ts       # Combo order snapshots (11 tests)
 npx tsx scripts/test-combo-only.ts        # Combo-component visibility & purchase guards (20 tests)
 npx tsx scripts/test-login-branding.ts    # Login page branding config tests
+npx tsx scripts/test-session-concurrency.ts # Dining-session & customer-session
+                                          # concurrency/index regression (14 tests,
+                                          # point MONGODB_URI at a scratch DB)
 ```
 
 Test scripts sign session tokens via `signSessionToken` (`server/auth.ts`) and clean up their `test-*` documents afterwards.
@@ -169,7 +178,7 @@ Test scripts sign session tokens via `signSessionToken` (`server/auth.ts`) and c
 server.ts            Express app — all REST routes, WS server, cron handler
 server/
   models.ts          Mongoose schemas + indexes (vendors, orders, bills, reviews,
-                     SaaS plans/subscriptions/payments/quotations/coupons/notifications/jobs)
+                     customerSessions, SaaS plans/subscriptions/payments/quotations/coupons/notifications/jobs)
   store.ts           Data-access layer (domain objects ↔ Mongo docs)
   auth.ts            Session tokens (HMAC), requireAuth/requireVendor/requireSuperAdmin,
                      requireVendorPermission RBAC
@@ -183,6 +192,8 @@ server/
   login-branding.ts  Login-page branding content sanitization/defaults
   menu-visibility.ts Combo-only component visibility rules for the public menu
   offer-redemptions.ts Offer coupon validation, limits & slot release
+  customer-sessions.ts QR-menu guest sessions: tcs_ tokens, SHA-256 hashing,
+                     x-customer-session header + tc_cs cookie, sliding expiry
   realtime.ts        WebSocket hub + `/api/realtime/events` polling fallback
   notifications.ts / usage.ts / counters.ts / money.ts / validators.ts /
   seed.ts            Notifications, plan-usage metering, counters,

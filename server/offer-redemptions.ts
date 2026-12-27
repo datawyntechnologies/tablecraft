@@ -1,16 +1,19 @@
 import crypto from 'crypto';
 import type {
+  CustomerOfferHistoryItem,
   OfferPopupConfig,
   OfferRedemption,
   OfferRedemptionStats,
   OfferScope,
+  PublicOffer,
+  PublicOfferState,
   PublicOfferStatus,
   PublicOfferValidation,
   SpecialOffer,
   Vendor,
 } from '../src/shared/types.js';
 import { ambientSession } from './tx.js';
-import { CustomerModel, OfferRedemptionModel, OfferUsageCounterModel, PaymentIntentModel } from './models.js';
+import { CustomerModel, OfferClaimModel, OfferRedemptionModel, OfferUsageCounterModel, PaymentIntentModel } from './models.js';
 import { getPlatformSettings } from './store.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -58,12 +61,6 @@ export function normalizeEmailKey(raw?: string): string | undefined {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? v : undefined;
 }
 
-export function normalizeNameKey(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const v = raw.trim().toLowerCase().replace(/\s+/g, ' ');
-  return v.length >= 2 ? v : undefined;
-}
-
 /** SHA-256 hash — identity keys are stored hashed, never as raw PII. */
 function hashIdentity(kind: string, value: string): string {
   return crypto
@@ -78,6 +75,8 @@ export interface CustomerIdentityInput {
   customerPhone?: string;
   customerEmail?: string;
   customerId?: string;
+  /** Server-resolved persistent customer session id (never client-supplied). */
+  customerSessionId?: string;
 }
 
 export interface CustomerIdentity {
@@ -86,29 +85,38 @@ export interface CustomerIdentity {
   /** Matched CRM customer id, when resolvable. */
   customerId?: string;
   customerName?: string;
+  /** Masked display forms stored on redemption/claim docs (no raw PII). */
+  maskedPhone?: string;
+  maskedEmail?: string;
 }
 
 /**
- * Build the dedupe identity for a guest. Priority: verified-style strong
- * identifiers (phone, email) + CRM customer id; name is ONLY used as the
- * weakest fallback when no phone/email exists — matching names alone never
- * merge accounts that carry distinct phone/email identifiers.
+ * Build the dedupe identity for a guest from customer-history matching.
+ * Phone and email are MATCHING identifiers (not proof of ownership): the
+ * normalized values the customer submits at checkout are hashed into
+ * identity keys so a returning customer presenting the same contact details
+ * resolves to the same redemption history — across browsers and sessions.
+ * Priority: CRM customer id → normalized phone → normalized email →
+ * persistent session id. Customer NAME is never an identity key.
  */
 export function buildCustomerIdentity(input: CustomerIdentityInput): CustomerIdentity {
   const keys: string[] = [];
   const phone = normalizePhoneKey(input.customerPhone);
   const email = normalizeEmailKey(input.customerEmail);
-  const name = normalizeNameKey(input.customerName);
 
+  if (input.customerId) keys.push(hashIdentity('cust', input.customerId));
   if (phone) keys.push(hashIdentity('ph', phone));
   if (email) keys.push(hashIdentity('em', email));
-  if (input.customerId) keys.push(hashIdentity('cust', input.customerId));
-  if (keys.length === 0 && name) keys.push(hashIdentity('nm', name));
+  // Persistent session is a supplemental identifier: it survives new carts and
+  // reinforces identity, but never replaces the contact-detail keys.
+  if (input.customerSessionId) keys.push(hashIdentity('sess', input.customerSessionId));
 
   return {
     keys,
     customerId: input.customerId,
     customerName: input.customerName?.trim().slice(0, 120) || undefined,
+    maskedPhone: maskPhone(input.customerPhone),
+    maskedEmail: maskEmail(input.customerEmail),
   };
 }
 
@@ -124,17 +132,22 @@ export function maskEmail(raw?: string): string | undefined {
   return `${u.slice(0, 1)}***@${d}`;
 }
 
-/** Find the CRM customer id matching the guest's strongest identifiers (read-only). */
+/**
+ * Find the CRM customer id for offer-identity purposes. Phone is the primary
+ * matcher, email secondary — when both are supplied and match DIFFERENT
+ * profiles the phone match wins and profiles are never merged (the returned
+ * id is read-only linkage; conflicting matches simply don't link).
+ * Name is never used for matching.
+ */
 export async function resolveCustomerId(vendorId: string, input: CustomerIdentityInput): Promise<string | undefined> {
   const phone = normalizePhoneKey(input.customerPhone);
   const email = normalizeEmailKey(input.customerEmail);
-  const name = normalizeNameKey(input.customerName);
   const sess = { session: ambientSession(), lean: true } as const;
 
   if (phone) {
     const byPhone = await CustomerModel.findOne({ vendorId, phone: input.customerPhone!.trim() }, null, sess).lean();
     if (byPhone) return String((byPhone as AnyDoc)._id);
-    // Phone may be stored with different formatting — fall back to normalized suffix match.
+    // Phone may be stored with different formatting — normalized suffix match.
     const digits = phone;
     const candidates = await CustomerModel.find({ vendorId, phone: { $exists: true, $ne: null } }, { phone: 1 }, sess).lean();
     const hit = (candidates as AnyDoc[]).find((c) => normalizePhoneKey(c.phone) === digits);
@@ -144,10 +157,6 @@ export async function resolveCustomerId(vendorId: string, input: CustomerIdentit
     const esc = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const byEmail = await CustomerModel.findOne({ vendorId, email: new RegExp(`^${esc}$`, 'i') }, null, sess).lean();
     if (byEmail) return String((byEmail as AnyDoc)._id);
-  }
-  if (!phone && !email && name) {
-    const byName = await CustomerModel.findOne({ vendorId, name: input.customerName!.trim() }, null, sess).lean();
-    if (byName) return String((byName as AnyDoc)._id);
   }
   return undefined;
 }
@@ -168,6 +177,9 @@ export interface ResolvedOffer {
   active: boolean;
   perCustomerLimit?: number;
   totalLimit?: number;
+  maxDiscount?: number;
+  maxClaims?: number;
+  description?: string;
   startsAt?: string;
   expiresAt?: string;
 }
@@ -194,6 +206,9 @@ function fromSpecialOffer(
     active: o.active !== false,
     perCustomerLimit: o.perCustomerLimit,
     totalLimit: o.totalLimit,
+    maxDiscount: o.maxDiscount,
+    maxClaims: o.maxClaims,
+    description: o.subtitle || undefined,
     startsAt: o.startsAt,
     expiresAt: o.expiresAt,
   };
@@ -218,6 +233,9 @@ function fromPopup(
     active: true,
     perCustomerLimit: p.perCustomerLimit,
     totalLimit: p.totalLimit,
+    maxDiscount: p.maxDiscount,
+    maxClaims: p.maxClaims,
+    description: p.description || undefined,
     startsAt: p.startsAt,
     expiresAt: p.expiresAt,
   };
@@ -264,10 +282,17 @@ function isWithinValidity(o: ResolvedOffer, now = Date.now()): { ok: boolean; re
 
 export function computeOfferDiscount(o: ResolvedOffer, subtotal: number): number {
   const base = Math.max(0, subtotal);
+  let discount: number;
   if (o.discountType === 'percent') {
-    return Number(((base * Math.min(Math.max(0, o.discountValue), 100)) / 100).toFixed(2));
+    discount = Number(((base * Math.min(Math.max(0, o.discountValue), 100)) / 100).toFixed(2));
+  } else {
+    discount = Math.min(base, Math.max(0, o.discountValue));
   }
-  return Math.min(base, Math.max(0, o.discountValue));
+  // Optional vendor-configured ceiling (e.g. "20% off, max ₹100").
+  if (o.maxDiscount !== undefined && o.maxDiscount !== null && o.maxDiscount > 0) {
+    discount = Math.min(discount, o.maxDiscount);
+  }
+  return discount;
 }
 
 // =========================================================================
@@ -413,8 +438,8 @@ export async function reserveOfferRedemption(params: ReserveRedemptionParams): P
   if (subtotal < (offer.minOrder || 0)) {
     return { ok: false, reason: `Offer requires a minimum order of ${offer.minOrder}.` };
   }
-  // A per-customer limit cannot be enforced without ANY identity key — reject
-  // rather than silently allow unlimited redemptions (abuse vector).
+  // A per-customer limit cannot be enforced without ANY identity key —
+  // reject rather than silently allow unlimited redemptions (abuse vector).
   if (offer.perCustomerLimit !== undefined && offer.perCustomerLimit !== null && identity.keys.length === 0) {
     return {
       ok: false,
@@ -470,6 +495,8 @@ export async function reserveOfferRedemption(params: ReserveRedemptionParams): P
       reservationKey,
       customerId: identity.customerId,
       customerName: identity.customerName,
+      maskedPhone: identity.maskedPhone,
+      maskedEmail: identity.maskedEmail,
       identityKeys: identity.keys,
       discountAmount,
       status,
@@ -622,6 +649,7 @@ export async function validateOfferForCustomer(params: {
     customerPhone: params.identity?.customerPhone,
     customerEmail: params.identity?.customerEmail,
     customerId: params.identity?.customerId || (await resolveCustomerId(vendor.id, params.identity || {})),
+    customerSessionId: params.identity?.customerSessionId,
   });
 
   // Same guard as reserveOfferRedemption — no identity keys means a
@@ -676,6 +704,7 @@ export async function validateOfferForCustomer(params: {
     discountValue: offer.discountValue,
     discountAmount: discount,
     minOrder: offer.minOrder,
+    maxDiscount: offer.maxDiscount,
     perCustomerLimit: offer.perCustomerLimit,
     customerUsed: identity.keys.length
       ? await countRedeemedForKeys(offer.offerKey, identity.keys)
@@ -699,8 +728,18 @@ export async function getPublicOfferStatuses(params: {
     customerPhone: params.identity?.customerPhone,
     customerEmail: params.identity?.customerEmail,
     customerId: params.identity?.customerId || (await resolveCustomerId(vendor.id, params.identity || {})),
+    customerSessionId: params.identity?.customerSessionId,
   });
   const now = Date.now();
+  // Which offers has this identity already claimed (Offer Center "Claimed" tab)?
+  const claimedKeys = new Set<string>();
+  if (identity.keys.length && pool.length) {
+    const claims = (await OfferClaimModel.find(
+      { offerKey: { $in: pool.map((o) => o.offerKey) }, identityKeys: { $in: identity.keys } },
+      { offerKey: 1 }
+    ).lean()) as AnyDoc[];
+    for (const c of claims) claimedKeys.add(String(c.offerKey));
+  }
   const out: PublicOfferStatus[] = [];
   for (const o of pool) {
     const validity = isWithinValidity(o, now);
@@ -728,6 +767,7 @@ export async function getPublicOfferStatuses(params: {
       customerRemaining,
       totalLimit: o.totalLimit,
       totalRemaining,
+      claimed: claimedKeys.has(o.offerKey),
     });
   }
   return out;
@@ -736,24 +776,335 @@ export async function getPublicOfferStatuses(params: {
 // =========================================================================
 // DASHBOARD READS
 // =========================================================================
-export async function listOfferRedemptions(params: {
+export interface ListRedemptionsParams {
   vendorId?: string;
   scope?: OfferScope;
   offerKey?: string;
+  /** Free-text search across code, customer name, masked phone/email, order id. */
+  search?: string;
+  status?: OfferRedemption['status'];
+  skip?: number;
   limit?: number;
-}): Promise<OfferRedemption[]> {
+}
+
+function redemptionFilter(params: ListRedemptionsParams): AnyDoc {
   const filter: AnyDoc = {};
   if (params.vendorId) filter.vendorId = params.vendorId;
   if (params.scope) filter.scope = params.scope;
   if (params.offerKey) filter.offerKey = params.offerKey;
-  const docs = (await OfferRedemptionModel.find(filter)
-    .sort({ createdAt: -1, _id: -1 })
-    .limit(Math.min(params.limit || 300, 1000))
-    .lean()) as AnyDoc[];
-  return docs.map((d) => {
+  if (params.status) filter.status = params.status;
+  const q = params.search?.trim();
+  if (q) {
+    const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(esc, 'i');
+    filter.$or = [
+      { code: rx },
+      { customerName: rx },
+      { maskedPhone: rx },
+      { maskedEmail: rx },
+      { orderId: rx },
+      { offerKey: rx },
+    ];
+  }
+  return filter;
+}
+
+export async function countOfferRedemptions(params: ListRedemptionsParams): Promise<number> {
+  return OfferRedemptionModel.countDocuments(redemptionFilter(params));
+}
+
+export async function listOfferRedemptions(
+  params: ListRedemptionsParams
+): Promise<{ redemptions: OfferRedemption[]; total: number }> {
+  const filter = redemptionFilter(params);
+  const skip = Math.max(0, Math.floor(params.skip || 0));
+  const limit = Math.min(Math.max(1, params.limit || 50), 500);
+  const [docs, total] = await Promise.all([
+    OfferRedemptionModel.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    OfferRedemptionModel.countDocuments(filter),
+  ]);
+  const redemptions = (docs as AnyDoc[]).map((d) => {
     const { _id, ...rest } = d;
     return { id: String(_id), ...rest } as OfferRedemption;
   });
+  return { redemptions, total };
+}
+
+/** Aggregate claim counts per offerKey. */
+export async function getOfferClaimCounts(filter: { vendorId?: string } = {}): Promise<Map<string, number>> {
+  const match: AnyDoc = {};
+  if (filter.vendorId) match.vendorId = filter.vendorId;
+  const rows = (await OfferClaimModel.aggregate([
+    { $match: match },
+    { $group: { _id: '$offerKey', n: { $sum: 1 } } },
+  ])) as { _id: string; n: number }[];
+  const map = new Map<string, number>();
+  for (const r of rows) map.set(String(r._id), r.n);
+  return map;
+}
+
+/** Offer keys this identity has already claimed (for Offer Center status). */
+async function claimedOfferKeysFor(identity: CustomerIdentity, offerKeys: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!identity.keys.length || !offerKeys.length) return out;
+  const docs = (await OfferClaimModel.find(
+    { offerKey: { $in: offerKeys }, identityKeys: { $in: identity.keys } },
+    { offerKey: 1 }
+  ).lean()) as AnyDoc[];
+  for (const d of docs) out.add(String(d.offerKey));
+  return out;
+}
+
+/**
+ * Deterministic "primary" identity key for claim uniqueness — prefers the
+ * strongest identifiers so the same customer claiming via phone vs email vs
+ * session resolves to the same claim slot where possible.
+ */
+function primaryIdentityKey(identity: CustomerIdentity): string | undefined {
+  if (!identity.keys.length) return undefined;
+  // Keys are HMAC hashes; we can't see the kind, so prefer cust > ph > em >
+  // sess > nm by re-deriving order is impossible — instead we tag order at
+  // build time is overkill. Use the first key: buildCustomerIdentity pushes
+  // phone, email, customerId, session, name — all strong identifiers precede
+  // the name fallback, and any single stable key suffices for idempotency.
+  return identity.keys[0];
+}
+
+const CLAIMS_COUNTER_KEY = '__claims__';
+
+export type ClaimResult =
+  | { ok: true; alreadyClaimed: boolean }
+  | { ok: false; reason: string };
+
+/**
+ * Record an offer "claim" (customer copied/saved a coupon in the Offer
+ * Center). Claims never consume redemption slots — they only enforce the
+ * optional maxClaims cap and power vendor claim analytics.
+ */
+export async function claimOffer(params: {
+  vendor: Vendor;
+  code: string;
+  identity: CustomerIdentityInput;
+}): Promise<ClaimResult> {
+  const { vendor } = params;
+  const identity = buildCustomerIdentity({
+    ...params.identity,
+    customerId:
+      params.identity.customerId ||
+      (await resolveCustomerId(vendor.id, params.identity).catch(() => undefined)),
+  });
+  const pool = await resolveCheckoutOfferPool(vendor);
+  const offer = findOfferByCode(pool, params.code);
+  if (!offer) return { ok: false, reason: 'This promo code is not valid for this restaurant.' };
+  const validity = isWithinValidity(offer);
+  if (!validity.ok) return { ok: false, reason: validity.reason! };
+
+  const primary = primaryIdentityKey(identity);
+  if (!primary) {
+    return { ok: false, reason: 'Unable to identify this customer session. Please refresh and try again.' };
+  }
+
+  // Same customer (any overlapping identity key) already claimed → idempotent.
+  const already = (await OfferClaimModel.findOne({
+    offerKey: offer.offerKey,
+    identityKeys: { $in: identity.keys },
+  }).lean()) as AnyDoc | null;
+  if (already) return { ok: true, alreadyClaimed: true };
+
+  const bumped: string[] = [];
+  try {
+    // Optional global claims cap — atomic counter, same pattern as redemptions.
+    if (offer.maxClaims !== undefined && offer.maxClaims !== null) {
+      const ok = await bumpCounter(offer.offerKey, CLAIMS_COUNTER_KEY, offer.maxClaims, 1);
+      if (!ok) {
+        return { ok: false, reason: 'This offer has reached its claim limit.' };
+      }
+      bumped.push(CLAIMS_COUNTER_KEY);
+    }
+
+    const doc = {
+      _id: `${offer.offerKey}|${primary}`,
+      offerKey: offer.offerKey,
+      scope: offer.scope,
+      vendorId: vendor.id,
+      offerId: offer.offerId,
+      code: offer.code,
+      customerId: identity.customerId,
+      customerName: identity.customerName,
+      maskedPhone: identity.maskedPhone,
+      maskedEmail: identity.maskedEmail,
+      primaryIdentityKey: primary,
+      identityKeys: identity.keys,
+      createdAt: nowIso(),
+    };
+    try {
+      await OfferClaimModel.insertMany([doc], { session: ambientSession() });
+    } catch (e) {
+      if ((e as { code?: number }).code === 11000) {
+        // Concurrent claim with the same primary identity — treat as claimed.
+        return { ok: true, alreadyClaimed: true };
+      }
+      throw e;
+    }
+    return { ok: true, alreadyClaimed: false };
+  } catch (err) {
+    for (const k of bumped) {
+      await bumpCounter(offer.offerKey, k, undefined, -1).catch(() => undefined);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Offer Center payload: every non-disabled offer in the checkout pool with
+ * per-customer and global availability, claim state, and a display state.
+ */
+export async function getPublicOfferCenter(params: {
+  vendor: Vendor;
+  identity?: CustomerIdentityInput;
+}): Promise<PublicOffer[]> {
+  const { vendor } = params;
+  const pool = await resolveCheckoutOfferPool(vendor);
+  const identity = buildCustomerIdentity({
+    customerName: params.identity?.customerName,
+    customerPhone: params.identity?.customerPhone,
+    customerEmail: params.identity?.customerEmail,
+    customerId:
+      params.identity?.customerId ||
+      (params.identity ? await resolveCustomerId(vendor.id, params.identity) : undefined),
+    customerSessionId: params.identity?.customerSessionId,
+  });
+  const offerKeys = pool.map((o) => o.offerKey);
+  const [claimedKeys, claimCounts, redemptionCounts] = await Promise.all([
+    claimedOfferKeysFor(identity, offerKeys),
+    getOfferClaimCounts({ vendorId: vendor.id }),
+    getOfferRedemptionCounts({ vendorId: vendor.id }),
+  ]);
+  const now = Date.now();
+  const out: PublicOffer[] = [];
+  for (const o of pool) {
+    if (!o.active) continue; // vendor-disabled offers are hidden entirely
+    const expired = Boolean(o.expiresAt && Date.parse(o.expiresAt) < now);
+    const notStarted = Boolean(o.startsAt && Date.parse(o.startsAt) > now);
+    const c = redemptionCounts.get(o.offerKey);
+    const totalUsed = (c?.redeemed || 0) + (c?.reserved || 0);
+    const totalRemaining =
+      o.totalLimit !== undefined && o.totalLimit !== null
+        ? Math.max(0, o.totalLimit - totalUsed)
+        : undefined;
+    let customerUsed = 0;
+    let customerRemaining: number | undefined;
+    if (identity.keys.length && o.perCustomerLimit !== undefined && o.perCustomerLimit !== null) {
+      customerUsed = await countRedeemedForKeys(o.offerKey, identity.keys);
+      customerRemaining = Math.max(0, o.perCustomerLimit - customerUsed);
+    }
+    const claims = claimCounts.get(o.offerKey) || 0;
+    const remainingClaims =
+      o.maxClaims !== undefined && o.maxClaims !== null ? Math.max(0, o.maxClaims - claims) : undefined;
+    const claimed = claimedKeys.has(o.offerKey);
+
+    let state: PublicOfferState;
+    let reason: string | undefined;
+    if (expired) {
+      state = 'expired';
+      reason = 'This offer has expired.';
+    } else if (notStarted) {
+      state = 'scheduled';
+      reason = 'This offer is not active yet.';
+    } else if (totalRemaining !== undefined && totalRemaining <= 0) {
+      state = 'fully_redeemed';
+      reason = 'This offer has reached its redemption limit.';
+    } else if (
+      o.perCustomerLimit !== undefined &&
+      o.perCustomerLimit !== null &&
+      customerRemaining !== undefined &&
+      customerRemaining <= 0 &&
+      identity.keys.length
+    ) {
+      state = 'used';
+      reason = 'You have already used this offer.';
+    } else {
+      state = claimed ? 'claimed' : 'available';
+    }
+
+    out.push({
+      code: o.code,
+      title: o.title,
+      description: o.description,
+      discountType: o.discountType,
+      discountValue: o.discountValue,
+      minOrder: o.minOrder,
+      maxDiscount: o.maxDiscount,
+      perCustomerLimit: o.perCustomerLimit,
+      totalLimit: o.totalLimit,
+      maxClaims: o.maxClaims,
+      startsAt: o.startsAt,
+      expiresAt: o.expiresAt,
+      totalUsed,
+      totalRemaining,
+      customerUsed,
+      customerRemaining,
+      claims: o.maxClaims !== undefined && o.maxClaims !== null ? claims : undefined,
+      remainingClaims,
+      claimed,
+      state,
+      reason,
+    });
+  }
+  return out;
+}
+
+/** "Used Offers" history for the Offer Center — this identity's redemptions. */
+export async function getCustomerOfferHistory(params: {
+  vendor: Vendor;
+  identity?: CustomerIdentityInput;
+}): Promise<CustomerOfferHistoryItem[]> {
+  const { vendor } = params;
+  const identity = buildCustomerIdentity({
+    customerName: params.identity?.customerName,
+    customerPhone: params.identity?.customerPhone,
+    customerEmail: params.identity?.customerEmail,
+    customerId:
+      params.identity?.customerId ||
+      (params.identity ? await resolveCustomerId(vendor.id, params.identity) : undefined),
+    customerSessionId: params.identity?.customerSessionId,
+  });
+  if (!identity.keys.length) return [];
+  const pool = await resolveCheckoutOfferPool(vendor);
+  const titles = new Map(pool.map((o) => [o.offerKey, o.title]));
+  const docs = (await OfferRedemptionModel.find({
+    vendorId: vendor.id,
+    identityKeys: { $in: identity.keys },
+    status: { $in: ['redeemed', 'reserved'] },
+  })
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(100)
+    .lean()) as AnyDoc[];
+  // De-duplicate: the same redemption can match via multiple identity keys —
+  // each doc appears once, but group by redemption id is inherent (one doc).
+  const seen = new Set<string>();
+  const out: CustomerOfferHistoryItem[] = [];
+  for (const d of docs) {
+    const id = String(d._id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      code: String(d.code || ''),
+      title: titles.get(String(d.offerKey || '')) || undefined,
+      offerKey: String(d.offerKey || ''),
+      orderId: d.orderId ? String(d.orderId) : undefined,
+      discountAmount: Number(d.discountAmount) || 0,
+      status: d.status,
+      redeemedAt: d.redeemedAt,
+      createdAt: String(d.createdAt || ''),
+    });
+    if (out.length >= 50) break;
+  }
+  return out;
 }
 
 /** Aggregate redemption counts per offerKey (redeemed + reserved). */
@@ -778,13 +1129,19 @@ export async function getOfferRedemptionCounts(filter: { vendorId?: string; scop
 /** Build per-offer stats rows for a vendor (their offers + platform offers they redeemed). */
 export async function buildOfferStatsForVendor(vendor: Vendor): Promise<OfferRedemptionStats[]> {
   const pool = await resolveCheckoutOfferPool(vendor);
-  const counts = await getOfferRedemptionCounts({ vendorId: vendor.id });
+  const [counts, claimCounts] = await Promise.all([
+    getOfferRedemptionCounts({ vendorId: vendor.id }),
+    getOfferClaimCounts({ vendorId: vendor.id }),
+  ]);
+  const now = Date.now();
   const out: OfferRedemptionStats[] = [];
   for (const o of pool) {
     const c = counts.get(o.offerKey);
     const redeemed = c?.redeemed || 0;
     const reserved = c?.reserved || 0;
-    const validity = isWithinValidity(o);
+    const validity = isWithinValidity(o, now);
+    const expired = Boolean(o.expiresAt && Date.parse(o.expiresAt) < now);
+    const claims = claimCounts.get(o.offerKey) || 0;
     out.push({
       offerKey: o.offerKey,
       offerId: o.offerId,
@@ -794,15 +1151,22 @@ export async function buildOfferStatsForVendor(vendor: Vendor): Promise<OfferRed
       title: o.title,
       redeemed,
       reserved,
+      claims,
       totalLimit: o.totalLimit,
       remainingTotal:
         o.totalLimit !== undefined && o.totalLimit !== null
           ? Math.max(0, o.totalLimit - redeemed - reserved)
           : undefined,
       perCustomerLimit: o.perCustomerLimit,
+      maxClaims: o.maxClaims,
+      remainingClaims:
+        o.maxClaims !== undefined && o.maxClaims !== null
+          ? Math.max(0, o.maxClaims - claims)
+          : undefined,
       startsAt: o.startsAt,
       expiresAt: o.expiresAt,
       active: o.active && validity.ok,
+      expired,
     });
   }
   return out;
@@ -811,14 +1175,20 @@ export async function buildOfferStatsForVendor(vendor: Vendor): Promise<OfferRed
 /** Platform-wide stats for Super Admin (all scopes). */
 export async function buildOfferStatsForPlatform(): Promise<OfferRedemptionStats[]> {
   const platform = await getPlatformSettings();
-  const counts = await getOfferRedemptionCounts();
+  const [counts, claimCounts] = await Promise.all([
+    getOfferRedemptionCounts(),
+    getOfferClaimCounts(),
+  ]);
+  const now = Date.now();
   const out: OfferRedemptionStats[] = [];
   const push = (o: ResolvedOffer | null) => {
     if (!o) return;
     const c = counts.get(o.offerKey);
     const redeemed = c?.redeemed || 0;
     const reserved = c?.reserved || 0;
-    const validity = isWithinValidity(o);
+    const validity = isWithinValidity(o, now);
+    const expired = Boolean(o.expiresAt && Date.parse(o.expiresAt) < now);
+    const claims = claimCounts.get(o.offerKey) || 0;
     out.push({
       offerKey: o.offerKey,
       offerId: o.offerId,
@@ -828,15 +1198,22 @@ export async function buildOfferStatsForPlatform(): Promise<OfferRedemptionStats
       title: o.title,
       redeemed,
       reserved,
+      claims,
       totalLimit: o.totalLimit,
       remainingTotal:
         o.totalLimit !== undefined && o.totalLimit !== null
           ? Math.max(0, o.totalLimit - redeemed - reserved)
           : undefined,
       perCustomerLimit: o.perCustomerLimit,
+      maxClaims: o.maxClaims,
+      remainingClaims:
+        o.maxClaims !== undefined && o.maxClaims !== null
+          ? Math.max(0, o.maxClaims - claims)
+          : undefined,
       startsAt: o.startsAt,
       expiresAt: o.expiresAt,
       active: o.active && validity.ok,
+      expired,
     });
   };
   for (const o of platform.specialOffers || []) push(fromSpecialOffer(o, 'platform'));

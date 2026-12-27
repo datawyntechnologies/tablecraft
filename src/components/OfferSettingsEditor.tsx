@@ -83,6 +83,7 @@ async function readAndOptimizeImage(file: File): Promise<string> {
 interface UsageLimitValues {
   perCustomerLimit?: number;
   totalLimit?: number;
+  maxClaims?: number;
   startsAt?: string;
   expiresAt?: string;
 }
@@ -121,11 +122,13 @@ function UsageLimitFields({
         ? String(value.perCustomerLimit)
         : 'custom';
   const totalMode = value.totalLimit === undefined ? 'unlimited' : 'custom';
+  const claimsMode = value.maxClaims === undefined ? 'unlimited' : 'custom';
 
   const setPerCustomer = (mode: string) => {
     if (mode === 'unlimited') {
-      const { perCustomerLimit: _omit, ...rest } = value;
-      onChange(rest);
+      // Explicit undefined clears the limit — omitting the key would leave the
+      // previous value in place after the parent's object spread.
+      onChange({ ...value, perCustomerLimit: undefined });
     } else if (mode === 'custom') {
       onChange({ ...value, perCustomerLimit: value.perCustomerLimit ?? 10 });
     } else {
@@ -135,10 +138,17 @@ function UsageLimitFields({
 
   const setTotal = (mode: string) => {
     if (mode === 'unlimited') {
-      const { totalLimit: _omit, ...rest } = value;
-      onChange(rest);
+      onChange({ ...value, totalLimit: undefined });
     } else {
       onChange({ ...value, totalLimit: value.totalLimit ?? 100 });
+    }
+  };
+
+  const setClaims = (mode: string) => {
+    if (mode === 'unlimited') {
+      onChange({ ...value, maxClaims: undefined });
+    } else {
+      onChange({ ...value, maxClaims: value.maxClaims ?? 500 });
     }
   };
 
@@ -214,6 +224,38 @@ function UsageLimitFields({
                 onChange({
                   ...value,
                   totalLimit: Math.max(1, Math.min(1000000, Math.floor(Number(e.target.value) || 1))),
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        )}
+
+        <div>
+          <label className={labelCls}>Maximum claims</label>
+          <select
+            value={claimsMode}
+            onChange={(e) => setClaims(e.target.value)}
+            className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+          >
+            <option value="unlimited">Unlimited</option>
+            <option value="custom">Custom claim limit</option>
+          </select>
+          <p className="text-[10px] text-slate-400 mt-1">How many customers can save/copy this offer.</p>
+        </div>
+
+        {claimsMode === 'custom' && (
+          <div>
+            <label className={labelCls}>Claims allowed</label>
+            <input
+              type="number"
+              min={1}
+              max={1000000}
+              value={value.maxClaims ?? ''}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  maxClaims: Math.max(1, Math.min(1000000, Math.floor(Number(e.target.value) || 1))),
                 })
               }
               className={inputCls}
@@ -561,6 +603,23 @@ export function OfferSettingsEditor({
                       />
                     </div>
 
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Max Discount ({currencySymbol}, optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={offer.maxDiscount ?? ''}
+                        onChange={(e) => {
+                          const v = Math.floor(Number(e.target.value) || 0);
+                          updateOffer(offer.id, { maxDiscount: v > 0 ? v : undefined });
+                        }}
+                        placeholder="No cap"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono"
+                      />
+                    </div>
+
                     {/* Optional Offer Card Image URL or Upload */}
                     <div className="sm:col-span-4 pt-1">
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
@@ -770,6 +829,29 @@ export function OfferSettingsEditor({
                   className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-mono"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Max Discount Cap ({currencySymbol}, optional)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={popup.maxDiscount ?? ''}
+                onChange={(e) => {
+                  const v = Math.floor(Number(e.target.value) || 0);
+                  onChangePopup({
+                    ...popup,
+                    maxDiscount: v > 0 ? v : undefined,
+                  });
+                }}
+                placeholder="No cap"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                Caps the discount amount (e.g. 20% off up to {currencySymbol}100).
+              </p>
             </div>
 
             <div>

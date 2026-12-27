@@ -12,6 +12,8 @@ import {
   CustomerModel, ReviewModel, CampaignModel, NotificationTemplateModel,
   NotificationLogModel, AuditLogModel, SubscriptionPlanModel,
   SubscriptionModel, RealtimeEventModel, CounterModel, MigrationStateModel,
+  CustomerSessionModel, OfferRedemptionModel, OfferUsageCounterModel,
+  OfferClaimModel, RateLimitModel,
 } from '../../server/models.js';
 
 function uriForDb(baseUri: string, dbName: string): string {
@@ -42,7 +44,9 @@ const models = [VendorModel, UserModel, RoleModel, TableModel, MenuCategoryModel
   MenuItemModel, OrderModel, BillModel, PaymentModel, PaymentIntentModel,
   CustomerModel, ReviewModel, CampaignModel, NotificationTemplateModel,
   NotificationLogModel, AuditLogModel, SubscriptionPlanModel,
-  SubscriptionModel, RealtimeEventModel, CounterModel, MigrationStateModel];
+  SubscriptionModel, RealtimeEventModel, CounterModel, MigrationStateModel,
+  CustomerSessionModel, OfferRedemptionModel, OfferUsageCounterModel,
+  OfferClaimModel, RateLimitModel];
 for (const m of models) {
   await m.init();
   const idx = await m.collection.indexes();

@@ -175,6 +175,10 @@ export interface SpecialOffer {
   perCustomerLimit?: number;
   /** Max total successful redemptions across all customers. Undefined = unlimited. */
   totalLimit?: number;
+  /** Max discount amount cap (mainly for percent offers). Undefined = no cap. */
+  maxDiscount?: number;
+  /** Max distinct customers allowed to claim/save this offer. Undefined = unlimited. */
+  maxClaims?: number;
   /** ISO-8601 validity window (optional). */
   startsAt?: string;
   expiresAt?: string;
@@ -196,6 +200,10 @@ export interface OfferPopupConfig {
   perCustomerLimit?: number;
   /** Max total successful redemptions across all customers. Undefined = unlimited. */
   totalLimit?: number;
+  /** Max discount amount cap (mainly for percent offers). Undefined = no cap. */
+  maxDiscount?: number;
+  /** Max distinct customers allowed to claim/save this offer. Undefined = unlimited. */
+  maxClaims?: number;
   /** ISO-8601 validity window (optional). */
   startsAt?: string;
   expiresAt?: string;
@@ -1344,6 +1352,9 @@ export interface OfferRedemption {
   reservationKey?: string;
   customerId?: string;
   customerName?: string;
+  /** Masked phone/email captured at redemption time (e.g. ******3210). */
+  maskedPhone?: string;
+  maskedEmail?: string;
   /** Hashed identity keys (sha256) — raw phone/email are never stored here. */
   identityKeys: string[];
   discountAmount: number;
@@ -1361,12 +1372,18 @@ export interface OfferRedemptionStats {
   title?: string;
   redeemed: number;
   reserved: number;
+  /** Number of customers who claimed/saved this offer (0 when untracked). */
+  claims?: number;
   totalLimit?: number;
   remainingTotal?: number;
   perCustomerLimit?: number;
+  maxClaims?: number;
+  remainingClaims?: number;
   startsAt?: string;
   expiresAt?: string;
   active: boolean;
+  /** True when expiresAt is in the past. */
+  expired?: boolean;
 }
 
 export interface PublicOfferStatus {
@@ -1381,6 +1398,56 @@ export interface PublicOfferStatus {
   customerRemaining?: number;
   totalLimit?: number;
   totalRemaining?: number;
+  /** True when the current guest has claimed/saved this offer. */
+  claimed?: boolean;
+}
+
+/** Full offer card payload for the customer-facing Offer Center. */
+export type PublicOfferState =
+  | 'available'
+  | 'claimed'
+  | 'used'
+  | 'expired'
+  | 'fully_redeemed'
+  | 'scheduled';
+
+export interface PublicOffer {
+  code: string;
+  title: string;
+  description?: string;
+  discountType: 'percent' | 'flat';
+  discountValue: number;
+  minOrder: number;
+  maxDiscount?: number;
+  perCustomerLimit?: number;
+  totalLimit?: number;
+  maxClaims?: number;
+  startsAt?: string;
+  expiresAt?: string;
+  /** Successful redemptions so far (reserved + redeemed). */
+  totalUsed: number;
+  totalRemaining?: number;
+  /** Redemptions by the current guest identity. */
+  customerUsed: number;
+  customerRemaining?: number;
+  claims?: number;
+  remainingClaims?: number;
+  claimed: boolean;
+  state: PublicOfferState;
+  /** Human-readable reason when the offer cannot be used right now. */
+  reason?: string;
+}
+
+/** A previously redeemed offer for the "Used Offers" section. */
+export interface CustomerOfferHistoryItem {
+  code: string;
+  title?: string;
+  offerKey: string;
+  orderId?: string;
+  discountAmount: number;
+  status: OfferRedemptionStatus;
+  redeemedAt?: string;
+  createdAt: string;
 }
 
 export interface PublicOfferValidation {
@@ -1392,6 +1459,7 @@ export interface PublicOfferValidation {
   discountValue?: number;
   discountAmount?: number;
   minOrder?: number;
+  maxDiscount?: number;
   perCustomerLimit?: number;
   customerUsed?: number;
   customerRemaining?: number;

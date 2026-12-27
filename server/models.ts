@@ -818,6 +818,8 @@ const OfferRedemptionSchema = new Schema(
     reservationKey: str,
     customerId: str,
     customerName: str,
+    maskedPhone: str,
+    maskedEmail: str,
     identityKeys: { type: [String], default: [] },
     discountAmount: money,
     status: {
@@ -836,6 +838,7 @@ OfferRedemptionSchema.index({ vendorId: 1, createdAt: -1 });
 OfferRedemptionSchema.index({ orderId: 1 }, { unique: true, sparse: true });
 OfferRedemptionSchema.index({ reservationKey: 1 }, { unique: true, sparse: true });
 OfferRedemptionSchema.index({ identityKeys: 1 });
+OfferRedemptionSchema.index({ customerId: 1 });
 export const OfferRedemptionModel = model('OfferRedemption', OfferRedemptionSchema, 'offerRedemptions');
 
 // Atomic per-identity usage counters — the authoritative guard for
@@ -855,6 +858,37 @@ const OfferUsageCounterSchema = new Schema(
 OfferUsageCounterSchema.index({ offerKey: 1, identityKey: 1 }, { unique: true });
 OfferUsageCounterSchema.index({ offerKey: 1 });
 export const OfferUsageCounterModel = model('OfferUsageCounter', OfferUsageCounterSchema, 'offerUsageCounters');
+
+// Offer "claims" — a customer saving/copying a coupon in the Offer Center.
+// Claims NEVER consume redemption slots; they only feed the optional
+// maxClaims cap and the vendor's "claimed by" analytics. `_id` is
+// `${offerKey}|${primaryIdentityKey}` so one customer can claim an offer once
+// even across identifier presentations (phone vs email vs session).
+const OfferClaimSchema = new Schema(
+  {
+    _id: str,
+    offerKey: { type: String, required: true },
+    scope: { type: String, enum: ['vendor', 'platform', 'popup'], required: true },
+    vendorId: str,
+    offerId: { type: String, required: true },
+    code: { type: String, required: true },
+    customerId: str,
+    customerName: str,
+    maskedPhone: str,
+    maskedEmail: str,
+    /** Deterministic strongest identity key — drives the unique _id. */
+    primaryIdentityKey: { type: String, required: true },
+    /** All hashed identity keys seen for this customer at claim time. */
+    identityKeys: { type: [String], default: [] },
+    createdAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+OfferClaimSchema.index({ offerKey: 1, createdAt: -1 });
+OfferClaimSchema.index({ vendorId: 1, createdAt: -1 });
+OfferClaimSchema.index({ identityKeys: 1 });
+OfferClaimSchema.index({ customerId: 1 });
+export const OfferClaimModel = model('OfferClaim', OfferClaimSchema, 'offerClaims');
 
 // =========================================================================
 // REALTIME EVENTS (temporary polling buffer — 15-minute TTL preserved)

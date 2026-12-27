@@ -33,6 +33,7 @@ import {
   Star,
   Store,
   Tag,
+  TicketPercent,
   Trash2,
   Truck,
   Utensils,
@@ -57,7 +58,9 @@ import type {
   OrderType,
   PaymentIntentResponse,
   PublicVendorProfile,
+  PublicOffer,
   PublicOfferStatus,
+  CustomerOfferHistoryItem,
   ReviewSummary,
   SpecialOffer,
 } from '../shared/types';
@@ -231,9 +234,22 @@ export default function PublicQrMenuPage() {
   const [manualPromoInput, setManualPromoInput] = useState(promoParam.toUpperCase());
   const [promoFeedback, setPromoFeedback] = useState('');
   const [offerPopupOpen, setOfferPopupOpen] = useState(false);
+  // Offers sheet — bell/Offer pill/Offers tab open a list of every active
+  // offer where the guest claims a code by copying it.
+  const [offersOpen, setOffersOpen] = useState(false);
+  const [copiedOfferCode, setCopiedOfferCode] = useState('');
   // Server-computed per-offer usage for the current guest — drives the bell
   // badge so redeemed/exhausted offers stop counting as "new".
   const [offerStatuses, setOfferStatuses] = useState<PublicOfferStatus[]>([]);
+  // Offer Center payload — full offer cards + this guest's redemption history,
+  // fetched lazily when the sheet opens (identity = session + guest details).
+  const [offerCenterOffers, setOfferCenterOffers] = useState<PublicOffer[]>([]);
+  const [offerCenterHistory, setOfferCenterHistory] = useState<CustomerOfferHistoryItem[]>([]);
+  const [offerCenterLoading, setOfferCenterLoading] = useState(false);
+  const [offerCenterLoaded, setOfferCenterLoaded] = useState(false);
+  const [offerCenterError, setOfferCenterError] = useState('');
+  const [offerToast, setOfferToast] = useState('');
+  const offerToastTimer = useRef<number>(0);
 
   // Cart & Checkout
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -395,16 +411,21 @@ export default function PublicQrMenuPage() {
   const loadOfferStatuses = useCallback(async () => {
     if (!vendorSlug) return;
     try {
-      const params = new URLSearchParams();
       const name = sessionStorage.getItem('tc_guest_name');
       const phone = sessionStorage.getItem('tc_guest_phone');
       const email = sessionStorage.getItem('tc_guest_email');
-      if (name) params.set('name', name);
-      if (phone) params.set('phone', phone);
-      if (email) params.set('email', email);
-      const qs = params.toString();
       const res = await fetch(
-        apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offer-statuses${qs ? `?${qs}` : ''}`)
+        apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offer-statuses`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({
+            name: name || undefined,
+            phone: phone || undefined,
+            email: email || undefined,
+          }),
+        }
       );
       if (!res.ok) return;
       const data = (await res.json()) as { statuses?: PublicOfferStatus[] };
@@ -545,6 +566,104 @@ export default function PublicQrMenuPage() {
   useEffect(() => {
     if (vendor) void ensureCustomerSession();
   }, [vendor?.id, ensureCustomerSession]);
+
+  // ---- Offer Center ----
+  const showOfferToast = useCallback((msg: string) => {
+    setOfferToast(msg);
+    window.clearTimeout(offerToastTimer.current);
+    offerToastTimer.current = window.setTimeout(() => setOfferToast(''), 2600);
+  }, []);
+
+  const guestIdentityBody = useCallback(() => {
+    const name = sessionStorage.getItem('tc_guest_name');
+    const phone = sessionStorage.getItem('tc_guest_phone');
+    const email = sessionStorage.getItem('tc_guest_email');
+    return {
+      name: name || undefined,
+      phone: phone || undefined,
+      email: email || undefined,
+    };
+  }, []);
+
+  const loadOfferCenter = useCallback(async () => {
+    if (!vendorSlug) return;
+    setOfferCenterLoading(true);
+    setOfferCenterError('');
+    try {
+      const res = await fetch(
+        apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offers`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+          credentials: 'include',
+          body: JSON.stringify(guestIdentityBody()),
+        }
+      );
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Could not load offers.');
+      }
+      const data = (await res.json()) as {
+        offers?: PublicOffer[];
+        history?: CustomerOfferHistoryItem[];
+      };
+      setOfferCenterOffers(data.offers || []);
+      setOfferCenterHistory(data.history || []);
+      setOfferCenterLoaded(true);
+    } catch (err) {
+      setOfferCenterError((err as Error).message || 'Could not load offers.');
+    } finally {
+      setOfferCenterLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vendorSlug, guestIdentityBody]);
+
+  const openOffers = useCallback(() => {
+    setOffersOpen(true);
+    // Ensure the persistent session exists so claims/statuses resolve to the
+    // same identity used at checkout.
+    void ensureCustomerSession().then(() => loadOfferCenter());
+  }, [ensureCustomerSession, loadOfferCenter]);
+
+  // Record an offer claim server-side (Offer Center "saved" state + vendor
+  // claim analytics). Claiming never consumes a redemption slot.
+  const recordOfferClaim = useCallback(
+    async (code: string) => {
+      try {
+        await fetch(
+          apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offers/claim`),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+            credentials: 'include',
+            body: JSON.stringify({
+              code,
+              name: customerName.trim() || undefined,
+              phone: customerPhone.trim() || undefined,
+              email: customerEmail.trim() || undefined,
+            }),
+          }
+        );
+      } catch {
+        /* claim is best-effort — checkout validation remains authoritative */
+      }
+      void loadOfferCenter();
+      void loadOfferStatuses();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vendorSlug, customerName, customerPhone, customerEmail, loadOfferCenter, loadOfferStatuses]
+  );
+
+  // Copy a coupon code AND record the claim server-side.
+  const claimAndCopyOffer = useCallback(
+    async (offer: { code: string }) => {
+      await copyOfferCode(offer.code);
+      showOfferToast('Coupon code copied successfully!');
+      await recordOfferClaim(offer.code);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recordOfferClaim, showOfferToast]
+  );
 
   // Secure cross-device recovery: /r/:slug?track=<token> resolves a single
   // order through its tracking token, then normalizes to ?order=<id>.
@@ -900,9 +1019,14 @@ export default function PublicQrMenuPage() {
   }, [offerStatuses, activeOffers.length, vendor?.settings.offerPopup?.enabled]);
 
   const allPromoPool = useMemo(() => {
-    const list: { code: string; discountType: 'percent' | 'flat'; discountValue: number; minOrder: number; title: string }[] = [
-      ...activeOffers,
-    ];
+    const list: {
+      code: string;
+      discountType: 'percent' | 'flat';
+      discountValue: number;
+      minOrder: number;
+      maxDiscount?: number;
+      title: string;
+    }[] = [...activeOffers];
     const pop = vendor?.settings.offerPopup;
     if (pop?.enabled && pop.code) {
       if (!list.some((o) => o.code.toUpperCase() === pop.code.toUpperCase())) {
@@ -911,12 +1035,250 @@ export default function PublicQrMenuPage() {
           discountType: pop.discountType,
           discountValue: pop.discountValue,
           minOrder: pop.minOrder,
+          maxDiscount: pop.maxDiscount,
           title: pop.title,
         });
       }
     }
     return list;
   }, [activeOffers, vendor?.settings.offerPopup]);
+
+  // Unified list for the offers sheet: every active offer plus the
+  // promotional popup offer (when enabled and it has a code).
+  const sheetOffers = useMemo(() => {
+    const list: SpecialOffer[] = [...activeOffers];
+    const pop = vendor?.settings.offerPopup;
+    if (pop?.enabled && pop.code && !list.some((o) => o.code.toUpperCase() === pop.code.toUpperCase())) {
+      list.unshift({
+        id: 'popup-offer',
+        title: pop.title || 'Special Offer',
+        subtitle: pop.description || '',
+        code: pop.code,
+        discountType: pop.discountType,
+        discountValue: pop.discountValue,
+        minOrder: pop.minOrder,
+        maxDiscount: pop.maxDiscount,
+        perCustomerLimit: pop.perCustomerLimit,
+        totalLimit: pop.totalLimit,
+        maxClaims: pop.maxClaims,
+        startsAt: pop.startsAt,
+        expiresAt: pop.expiresAt,
+        accentColor: undefined,
+        imageUrl: pop.imageUrl || undefined,
+        active: true,
+      });
+    }
+    return list;
+  }, [activeOffers, vendor?.settings.offerPopup]);
+
+  const copyOfferCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      // Clipboard API unavailable (insecure context) — select fallback.
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        /* ignore */
+      }
+      ta.remove();
+    }
+    setCopiedOfferCode(code);
+    window.setTimeout(() => setCopiedOfferCode(''), 2000);
+  };
+
+  // ---- Offer Center view model ----
+  // Server payload when loaded; otherwise the locally-known active offers so
+  // the sheet still works if the offers endpoint is unreachable.
+  const offerCenterItems = useMemo<PublicOffer[]>(() => {
+    if (offerCenterLoaded) return offerCenterOffers;
+    return sheetOffers.map((o) => ({
+      code: o.code,
+      title: o.title,
+      description: o.subtitle || undefined,
+      discountType: o.discountType,
+      discountValue: o.discountValue,
+      minOrder: o.minOrder || 0,
+      maxDiscount: o.maxDiscount,
+      perCustomerLimit: o.perCustomerLimit,
+      totalLimit: o.totalLimit,
+      maxClaims: o.maxClaims,
+      startsAt: o.startsAt,
+      expiresAt: o.expiresAt,
+      totalUsed: 0,
+      customerUsed: 0,
+      claimed: false,
+      state: 'available' as const,
+    }));
+  }, [offerCenterLoaded, offerCenterOffers, sheetOffers]);
+
+  const ocAvailable = offerCenterItems.filter((o) => o.state === 'available');
+  const ocClaimed = offerCenterItems.filter((o) => o.state === 'claimed');
+  const ocUsed = offerCenterItems.filter((o) => o.state === 'used');
+  const ocExpired = offerCenterItems.filter(
+    (o) => o.state === 'expired' || o.state === 'fully_redeemed' || o.state === 'scheduled'
+  );
+  // History entries whose offer is no longer in the pool (deleted/disabled).
+  const ocUsedCodes = new Set(ocUsed.map((o) => o.code.toUpperCase()));
+  const ocExtraHistory = offerCenterHistory.filter(
+    (h) => !ocUsedCodes.has((h.code || '').toUpperCase())
+  );
+
+  const fmtOfferDate = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime())
+      ? ''
+      : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  const offerStateChip = (o: PublicOffer) => {
+    const map: Record<string, { label: string; cls: string }> = {
+      available: { label: 'Available', cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300' },
+      claimed: { label: 'Claimed', cls: 'bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300' },
+      used: { label: 'Already Used', cls: 'bg-stone-100 text-stone-500 dark:bg-stone-800 dark:text-stone-400' },
+      expired: { label: 'Expired', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300' },
+      fully_redeemed: { label: 'Fully Redeemed', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300' },
+      scheduled: { label: 'Coming Soon', cls: 'bg-stone-100 text-stone-500 dark:bg-stone-800 dark:text-stone-400' },
+    };
+    const chip = map[o.state] || map.available;
+    return (
+      <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${chip.cls}`}>
+        {chip.label}
+      </span>
+    );
+  };
+
+  const renderOfferCenterCard = (o: PublicOffer) => {
+    const usable = o.state === 'available' || o.state === 'claimed';
+    const isApplied = appliedPromoCode.toUpperCase() === o.code.toUpperCase();
+    const isCopied = copiedOfferCode === o.code;
+    return (
+      <div
+        key={`${o.code}-${o.state}`}
+        className={`rounded-2xl border p-3.5 bg-white dark:bg-[#1C1917] space-y-3 ${
+          isApplied
+            ? 'border-emerald-500 ring-1 ring-emerald-500/30'
+            : usable
+              ? 'border-stone-200/80 dark:border-stone-800'
+              : 'border-stone-200/60 dark:border-stone-800/60 opacity-80'
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className="w-11 h-11 rounded-xl text-white flex items-center justify-center shrink-0 font-mono text-xs font-bold"
+            style={{ backgroundColor: primary }}
+          >
+            <TicketPercent className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <p className="font-display text-sm font-bold text-stone-950 dark:text-white truncate">
+                {o.title}
+              </p>
+              {offerStateChip(o)}
+            </div>
+            {o.description && (
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 line-clamp-2 mt-0.5">
+                {o.description}
+              </p>
+            )}
+            <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1">
+              {o.discountType === 'percent' ? `${o.discountValue}% off` : `${cur}${o.discountValue} off`}
+              {o.maxDiscount && o.maxDiscount > 0 ? ` · up to ${cur}${o.maxDiscount}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-stone-500 dark:text-stone-400">
+          {o.minOrder > 0 && (
+            <p>
+              Min Order: <span className="font-semibold text-stone-700 dark:text-stone-200">{cur}{o.minOrder}</span>
+            </p>
+          )}
+          {o.expiresAt && (
+            <p>
+              Valid Until: <span className="font-semibold text-stone-700 dark:text-stone-200">{fmtOfferDate(o.expiresAt)}</span>
+            </p>
+          )}
+          {o.totalRemaining !== undefined && (
+            <p>
+              Remaining: <span className="font-semibold text-stone-700 dark:text-stone-200">{o.totalRemaining}</span>
+              {o.totalLimit !== undefined ? ` of ${o.totalLimit}` : ''}
+            </p>
+          )}
+          {o.perCustomerLimit !== undefined && o.customerRemaining !== undefined && (
+            <p>
+              Your uses left: <span className="font-semibold text-stone-700 dark:text-stone-200">{o.customerRemaining}</span>
+              {' '}of {o.perCustomerLimit}
+            </p>
+          )}
+          {o.claims !== undefined && (
+            <p>
+              Claimed by: <span className="font-semibold text-stone-700 dark:text-stone-200">{o.claims}</span>
+              {o.remainingClaims !== undefined ? ` · ${o.remainingClaims} left` : ''}
+            </p>
+          )}
+        </div>
+
+        {!usable && o.reason && (
+          <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 rounded-lg px-2.5 py-1.5">
+            {o.reason}
+          </p>
+        )}
+
+        <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-0 py-2 px-3 rounded-xl bg-[#FAF6F0] dark:bg-stone-800/80 border border-dashed border-stone-300 dark:border-stone-700 text-center">
+            <span className="font-mono font-bold tracking-wider text-sm text-stone-950 dark:text-white">
+              {o.code}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={!usable}
+            onClick={() => void claimAndCopyOffer(o)}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold transition-colors shrink-0 ${
+              isCopied
+                ? 'bg-emerald-600 text-white'
+                : usable
+                  ? 'bg-[#FAF6F0] dark:bg-stone-800 text-stone-900 dark:text-stone-100 hover:bg-stone-200 dark:hover:bg-stone-700 cursor-pointer'
+                  : 'bg-stone-100 dark:bg-stone-800/60 text-stone-400 cursor-not-allowed'
+            }`}
+          >
+            {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            {isCopied ? 'Copied' : 'Copy Coupon'}
+          </button>
+          {usable && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isApplied) {
+                  setAppliedPromoCode('');
+                  setManualPromoInput('');
+                  setPromoFeedback('');
+                } else {
+                  applyPromoCode(o.code);
+                }
+                setOffersOpen(false);
+              }}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors shrink-0 ${
+                isApplied ? 'bg-emerald-600 text-white' : 'text-white'
+              }`}
+              style={isApplied ? undefined : { backgroundColor: primary }}
+            >
+              {isApplied ? 'Applied' : 'Apply'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const otConfig = vendor?.settings.orderTypes || {
     dineIn: true,
@@ -949,9 +1311,17 @@ export default function PublicQrMenuPage() {
   const promoEligible = matchedOffer ? cartSubtotal >= matchedOffer.minOrder : false;
   const discountAmount =
     matchedOffer && promoEligible
-      ? matchedOffer.discountType === 'percent'
-        ? Number(((cartSubtotal * matchedOffer.discountValue) / 100).toFixed(2))
-        : Math.min(cartSubtotal, matchedOffer.discountValue)
+      ? (() => {
+          const raw =
+            matchedOffer.discountType === 'percent'
+              ? (cartSubtotal * matchedOffer.discountValue) / 100
+              : Math.min(cartSubtotal, matchedOffer.discountValue);
+          const capped =
+            matchedOffer.maxDiscount && matchedOffer.maxDiscount > 0
+              ? Math.min(raw, matchedOffer.maxDiscount)
+              : raw;
+          return Number(capped.toFixed(2));
+        })()
       : 0;
 
   const taxableSubtotal = Math.max(0, cartSubtotal - discountAmount);
@@ -982,7 +1352,8 @@ export default function PublicQrMenuPage() {
         apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/offers/validate`),
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+          credentials: 'include',
           body: JSON.stringify({
             code: clean,
             subtotal: cartSubtotal,
@@ -1479,10 +1850,7 @@ export default function PublicQrMenuPage() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                if (popupCfg?.enabled) setOfferPopupOpen(true);
-                else document.getElementById('offers-strip')?.scrollIntoView({ behavior: 'smooth' });
-              }}
+              onClick={openOffers}
               aria-label="View special offers"
               className="w-10 h-10 rounded-xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 flex items-center justify-center relative cursor-pointer shadow-xs"
             >
@@ -1594,20 +1962,19 @@ export default function PublicQrMenuPage() {
                 </span>
               )}
             </button>
-            {(popupCfg?.enabled || activeOffers.length > 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (popupCfg?.enabled) setOfferPopupOpen(true);
-                  else document.getElementById('offers-strip')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-bold cursor-pointer shadow-xs hover:brightness-105 transition-all whitespace-nowrap"
-                style={{ backgroundColor: primary }}
-              >
-                <Tag className="w-3.5 h-3.5" />
-                <span>Offer</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={openOffers}
+              aria-label="Open Offer Center"
+              className="relative w-10 h-10 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-50 dark:hover:bg-stone-800 flex items-center justify-center cursor-pointer shadow-xs"
+            >
+              <Bell className="w-4 h-4 text-stone-800 dark:text-stone-200" />
+              {usableOfferCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-4 h-4 px-0.5 rounded-full bg-[var(--tc-primary)] text-white text-[9px] font-bold flex items-center justify-center">
+                  {usableOfferCount}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setCartOpen(true)}
@@ -2901,10 +3268,7 @@ export default function PublicQrMenuPage() {
           </a>
           <button
             type="button"
-            onClick={() => {
-              if (popupCfg?.enabled) setOfferPopupOpen(true);
-              else document.getElementById('offers-strip')?.scrollIntoView({ behavior: 'smooth' });
-            }}
+            onClick={openOffers}
             className="min-h-[44px] flex flex-col items-center justify-center text-stone-600 dark:text-stone-300 cursor-pointer"
           >
             <Tag className="w-4 h-4" />
@@ -3497,6 +3861,163 @@ export default function PublicQrMenuPage() {
         </div>
       )}
 
+      {/* Offers sheet — every active offer with copy-code claiming */}
+      {offersOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center sm:justify-center"
+          onClick={() => setOffersOpen(false)}
+        >
+          <div
+            className="w-full max-w-full sm:max-w-md bg-white dark:bg-[#1C1917] max-h-[88vh] sm:max-h-[80vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden border-t sm:border border-stone-200 dark:border-stone-800 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sm:hidden pt-3 pb-1 flex justify-center">
+              <span className="w-10 h-1.5 rounded-full bg-stone-300 dark:bg-stone-700" aria-hidden="true" />
+            </div>
+
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between min-w-0">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-stone-950 dark:text-white">
+                  Offer Center
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                  {vendor.settings.restaurantName}
+                  {offerCenterItems.length > 0
+                    ? ` · ${offerCenterItems.length} offer${offerCenterItems.length === 1 ? '' : 's'}`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOffersOpen(false)}
+                className="w-10 h-10 rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Close offers"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
+              {offerCenterError && (
+                <div className="rounded-2xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 p-3.5 flex items-start gap-2.5">
+                  <p className="flex-1 text-xs font-medium text-red-700 dark:text-red-300">{offerCenterError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadOfferCenter()}
+                    className="text-xs font-bold text-red-700 dark:text-red-300 underline cursor-pointer shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {offerCenterLoading && offerCenterItems.length === 0 ? (
+                <div className="space-y-3">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="rounded-2xl border border-stone-200/80 dark:border-stone-800 p-3.5 space-y-3 animate-pulse"
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-stone-200 dark:bg-stone-800" />
+                        <div className="flex-1 space-y-2">
+                          <div className="h-3.5 w-2/3 rounded bg-stone-200 dark:bg-stone-800" />
+                          <div className="h-3 w-1/2 rounded bg-stone-200 dark:bg-stone-800" />
+                        </div>
+                      </div>
+                      <div className="h-9 rounded-xl bg-stone-200 dark:bg-stone-800" />
+                    </div>
+                  ))}
+                </div>
+              ) : offerCenterItems.length === 0 && ocExtraHistory.length === 0 ? (
+                <div className="py-14 flex flex-col items-center gap-3 text-center">
+                  <TicketPercent className="w-8 h-8 text-stone-300 dark:text-stone-600" />
+                  <div>
+                    <p className="text-sm font-bold text-stone-800 dark:text-stone-200">No offers yet</p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                      Check back later — new promo codes appear here automatically.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {ocAvailable.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+                        Available Offers
+                      </h4>
+                      {ocAvailable.map(renderOfferCenterCard)}
+                    </section>
+                  )}
+
+                  {ocClaimed.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+                        Claimed Offers
+                      </h4>
+                      {ocClaimed.map(renderOfferCenterCard)}
+                    </section>
+                  )}
+
+                  {(ocUsed.length > 0 || ocExtraHistory.length > 0) && (
+                    <section className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+                        Used Offers
+                      </h4>
+                      {ocUsed.map(renderOfferCenterCard)}
+                      {ocExtraHistory.map((h) => (
+                        <div
+                          key={`${h.offerKey}-${h.orderId || h.createdAt}`}
+                          className="rounded-2xl border border-stone-200/60 dark:border-stone-800/60 p-3.5 opacity-80 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <p className="font-display text-sm font-bold text-stone-700 dark:text-stone-300 truncate">
+                              {h.title || h.code}
+                            </p>
+                            <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-500 dark:bg-stone-800 dark:text-stone-400 shrink-0">
+                              Already Used
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 min-w-0 py-2 px-3 rounded-xl bg-[#FAF6F0] dark:bg-stone-800/80 border border-dashed border-stone-300 dark:border-stone-700 text-center">
+                              <span className="font-mono font-bold tracking-wider text-sm text-stone-500 dark:text-stone-400">
+                                {h.code}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-stone-400 shrink-0">
+                              {h.discountAmount > 0 ? `−${cur}${h.discountAmount.toFixed(0)}` : ''}
+                              {h.redeemedAt || h.createdAt
+                                ? ` · ${fmtOfferDate(h.redeemedAt || h.createdAt)}`
+                                : ''}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+
+                  {ocExpired.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+                        Expired &amp; Unavailable
+                      </h4>
+                      {ocExpired.map(renderOfferCenterCard)}
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Offer Center toast */}
+      {offerToast && (
+        <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-xs font-semibold shadow-xl flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
+          {offerToast}
+        </div>
+      )}
+
       {/* Payment Gateway Modal for UPI & Card Checkout */}
       {payModalMounted && (
         <React.Suspense fallback={null}>
@@ -3526,7 +4047,10 @@ export default function PublicQrMenuPage() {
           primaryColor={primary}
           onClose={() => setOfferPopupOpen(false)}
           onClaim={(code) => {
-            if (code) applyPromoCode(code);
+            if (code) {
+              applyPromoCode(code);
+              void recordOfferClaim(code);
+            }
           }}
         />
       )}

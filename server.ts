@@ -234,6 +234,9 @@ import type { CouponInput } from './server/saas-coupons.js';
 import {
   buildOfferStatsForPlatform,
   buildOfferStatsForVendor,
+  claimOffer,
+  getCustomerOfferHistory,
+  getPublicOfferCenter,
   getPublicOfferStatuses,
   listOfferRedemptions,
   validateOfferForCustomer,
@@ -387,10 +390,18 @@ function isSafeExternalUrl(url: string | undefined): boolean {
 function sanitizeOfferLimits(raw: {
   perCustomerLimit?: unknown;
   totalLimit?: unknown;
+  maxDiscount?: unknown;
+  maxClaims?: unknown;
   startsAt?: unknown;
   expiresAt?: unknown;
-}): Pick<SpecialOffer, 'perCustomerLimit' | 'totalLimit' | 'startsAt' | 'expiresAt'> {
-  const out: Pick<SpecialOffer, 'perCustomerLimit' | 'totalLimit' | 'startsAt' | 'expiresAt'> = {};
+}): Pick<
+  SpecialOffer,
+  'perCustomerLimit' | 'totalLimit' | 'maxDiscount' | 'maxClaims' | 'startsAt' | 'expiresAt'
+> {
+  const out: Pick<
+    SpecialOffer,
+    'perCustomerLimit' | 'totalLimit' | 'maxDiscount' | 'maxClaims' | 'startsAt' | 'expiresAt'
+  > = {};
   const perCustomer = Number(raw.perCustomerLimit);
   if (Number.isFinite(perCustomer) && perCustomer > 0) {
     out.perCustomerLimit = Math.min(1000, Math.floor(perCustomer));
@@ -398,6 +409,14 @@ function sanitizeOfferLimits(raw: {
   const total = Number(raw.totalLimit);
   if (Number.isFinite(total) && total > 0) {
     out.totalLimit = Math.min(1000000, Math.floor(total));
+  }
+  const maxDiscount = Number(raw.maxDiscount);
+  if (Number.isFinite(maxDiscount) && maxDiscount > 0) {
+    out.maxDiscount = Math.min(10000000, Math.floor(maxDiscount));
+  }
+  const maxClaims = Number(raw.maxClaims);
+  if (Number.isFinite(maxClaims) && maxClaims > 0) {
+    out.maxClaims = Math.min(1000000, Math.floor(maxClaims));
   }
   if (typeof raw.startsAt === 'string' && raw.startsAt.trim() && !Number.isNaN(Date.parse(raw.startsAt))) {
     out.startsAt = new Date(raw.startsAt).toISOString();
@@ -1110,9 +1129,25 @@ function configureApp(app: express.Express): void {
       req.query.scope === 'vendor' || req.query.scope === 'platform' || req.query.scope === 'popup'
         ? (req.query.scope as 'vendor' | 'platform' | 'popup')
         : undefined;
-    const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 300));
-    const redemptions = await listOfferRedemptions({ offerKey, scope, limit });
-    res.json({ redemptions });
+    const search = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : undefined;
+    const status =
+      req.query.status === 'redeemed' ||
+      req.query.status === 'reserved' ||
+      req.query.status === 'voided' ||
+      req.query.status === 'released'
+        ? req.query.status
+        : undefined;
+    const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+    const pageSize = Math.min(100, Math.max(1, Math.floor(Number(req.query.pageSize) || 20)));
+    const { redemptions, total } = await listOfferRedemptions({
+      offerKey,
+      scope,
+      search,
+      status,
+      skip: (page - 1) * pageSize,
+      limit: pageSize,
+    });
+    res.json({ redemptions, total, page, pageSize });
   });
 
   app.get('/api/admin/vendors', requireSuperAdmin, async (_req, res) => {
@@ -2377,9 +2412,25 @@ function configureApp(app: express.Express): void {
   app.get('/api/vendor/offers/redemptions', requireVendorPermission('offers', 'view', 'offers'), async (req: AuthedRequest, res) => {
     const vendorId = req.authUser!.vendorId!;
     const offerKey = typeof req.query.offerKey === 'string' ? req.query.offerKey : undefined;
-    const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 300));
-    const redemptions = await listOfferRedemptions({ vendorId, offerKey, limit });
-    res.json({ redemptions });
+    const search = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : undefined;
+    const status =
+      req.query.status === 'redeemed' ||
+      req.query.status === 'reserved' ||
+      req.query.status === 'voided' ||
+      req.query.status === 'released'
+        ? req.query.status
+        : undefined;
+    const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+    const pageSize = Math.min(100, Math.max(1, Math.floor(Number(req.query.pageSize) || 20)));
+    const { redemptions, total } = await listOfferRedemptions({
+      vendorId,
+      offerKey,
+      search,
+      status,
+      skip: (page - 1) * pageSize,
+      limit: pageSize,
+    });
+    res.json({ redemptions, total, page, pageSize });
   });
 
   // --- Separate Menu Category Management ---
@@ -5615,21 +5666,112 @@ function configureApp(app: express.Express): void {
     res.json(getPublicPaymentCapabilities());
   });
 
+  // Resolve the guest's persistent session (if any) so offer identity includes
+  // the server-issued session id in addition to the submitted contact details.
+  const offerSessionIdentity = async (vendorId: string, req: express.Request) => {
+    const session = await resolveCustomerSession(vendorId, req).catch(() => undefined);
+    return { customerSessionId: session?.id };
+  };
+
+  const offerIdentityFromBody = (
+    body: { name?: string; phone?: string; email?: string },
+    sessionIdentity: { customerSessionId?: string }
+  ) => ({
+    customerName: typeof body.name === 'string' ? body.name : undefined,
+    customerPhone: typeof body.phone === 'string' ? body.phone : undefined,
+    customerEmail: typeof body.email === 'string' ? body.email : undefined,
+    customerSessionId: sessionIdentity.customerSessionId,
+  });
+
   // Per-offer usage status for the storefront bell badge — reflects which
   // offers the current guest has already exhausted (per-customer limits).
-  app.get('/api/public/vendors/:slug/offer-statuses', async (req, res) => {
+  // POST body keeps guest contact hints out of URLs/logs.
+  app.post('/api/public/vendors/:slug/offer-statuses', async (req, res) => {
     const vendor = await getVendorBySlug(req.params.slug);
     if (!vendor) {
       res.status(404).json({ error: 'Restaurant not found.' });
       return;
     }
-    const identity = {
-      customerName: typeof req.query.name === 'string' ? req.query.name : undefined,
-      customerPhone: typeof req.query.phone === 'string' ? req.query.phone : undefined,
-      customerEmail: typeof req.query.email === 'string' ? req.query.email : undefined,
-    };
-    const statuses = await getPublicOfferStatuses({ vendor, identity });
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('offer-statuses', `${vendor.id}:${ip}`, 120, 60 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+    const body = (req.body || {}) as { name?: string; phone?: string; email?: string };
+    const sessionIdentity = await offerSessionIdentity(vendor.id, req);
+    const statuses = await getPublicOfferStatuses({
+      vendor,
+      identity: offerIdentityFromBody(body, sessionIdentity),
+    });
     res.json({ statuses });
+  });
+
+  // Offer Center: full offer cards (available / claimed / used / expired)
+  // plus the guest's redemption history for this restaurant.
+  app.post('/api/public/vendors/:slug/offers', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('offer-center', `${vendor.id}:${ip}`, 120, 60 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+    const body = (req.body || {}) as { name?: string; phone?: string; email?: string };
+    const sessionIdentity = await offerSessionIdentity(vendor.id, req);
+    const identity = offerIdentityFromBody(body, sessionIdentity);
+    const [offers, history] = await Promise.all([
+      getPublicOfferCenter({ vendor, identity }),
+      getCustomerOfferHistory({ vendor, identity }),
+    ]);
+    res.json({ offers, history });
+  });
+
+  // Claim/save a coupon from the Offer Center. Idempotent per customer
+  // identity; never consumes a redemption slot.
+  app.post('/api/public/vendors/:slug/offers/claim', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({ error: 'This restaurant is currently unavailable.' });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('offer-claim', `${vendor.id}:${ip}`, 60, 60 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+    const body = req.body as { code?: string; name?: string; phone?: string; email?: string };
+    const code = typeof body.code === 'string' ? body.code.trim().toUpperCase().slice(0, 40) : '';
+    if (!code) {
+      res.status(400).json({ error: 'Promo code is required.' });
+      return;
+    }
+    // Guests always get a session so claims/redemptions share one identity.
+    const { session } = await ensureCustomerSession(vendor.id, req, res);
+    const result = await claimOffer({
+      vendor,
+      code,
+      identity: {
+        customerName: typeof body.name === 'string' ? body.name : undefined,
+        customerPhone: typeof body.phone === 'string' ? body.phone : undefined,
+        customerEmail: typeof body.email === 'string' ? body.email : undefined,
+        customerSessionId: session.id,
+      },
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.reason });
+      return;
+    }
+    res.json({ ok: true, alreadyClaimed: result.alreadyClaimed });
   });
 
   // Read-only promo validation for checkout previews. Never consumes a
@@ -5638,6 +5780,12 @@ function configureApp(app: express.Express): void {
     const vendor = await getVendorBySlug(req.params.slug);
     if (!vendor) {
       res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('offer-validate', `${vendor.id}:${ip}`, 60, 60 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
       return;
     }
     const body = req.body as {
@@ -5653,13 +5801,17 @@ function configureApp(app: express.Express): void {
       res.status(400).json({ error: 'Promo code is required.' });
       return;
     }
+    const sessionIdentity = await offerSessionIdentity(vendor.id, req);
     const result = await validateOfferForCustomer({
       vendor,
       code,
       subtotal,
-      identity: { customerName: body.name, customerPhone: body.phone, customerEmail: body.email },
+      identity: offerIdentityFromBody(body, sessionIdentity),
     });
-    res.json(result);
+    // Per-customer counters are private — never expose them to anonymous
+    // callers (they would leak whether an identity has redeemed an offer).
+    const { customerUsed: _cu, customerRemaining: _cr, ...publicResult } = result;
+    res.json(publicResult);
   });
 
   // =========================================================================
@@ -5764,7 +5916,10 @@ function configureApp(app: express.Express): void {
     }
 
     const body = req.body as PublicOrderRequestBody;
-    const { draft, error, status } = await computeVendorOrderDraft(vendor, body);
+    // Resolve the customer session BEFORE draft computation so promo
+    // validation sees the same verified identity that reservation will use.
+    const { session, token: mintedSessionToken } = await ensureCustomerSession(vendor.id, req, res);
+    const { draft, error, status } = await computeVendorOrderDraft(vendor, body, session);
     if (!draft) {
       res.status(status || 400).json({ error: error || 'Invalid order details.' });
       return;
@@ -5777,7 +5932,6 @@ function configureApp(app: express.Express): void {
     // Bind the order to the customer's persistent session so it survives
     // browser restarts ("My Orders"). The draft is persisted inside the
     // payment intent, carrying the linkage through verification.
-    const { session, token: mintedSessionToken } = await ensureCustomerSession(vendor.id, req, res);
     draft.customerSessionId = session.id;
 
     try {
@@ -5839,7 +5993,10 @@ function configureApp(app: express.Express): void {
     }
 
     const body = req.body as PublicOrderRequestBody;
-    const { draft, error, status } = await computeVendorOrderDraft(vendor, body);
+    // Resolve the customer session BEFORE draft computation so promo
+    // validation sees the same verified identity that reservation will use.
+    const { session, token: mintedSessionToken } = await ensureCustomerSession(vendor.id, req, res);
+    const { draft, error, status } = await computeVendorOrderDraft(vendor, body, session);
     if (!draft) {
       res.status(status || 400).json({ error: error || 'Invalid order details.' });
       return;
@@ -5855,7 +6012,6 @@ function configureApp(app: express.Express): void {
     // Bind the order to the customer's persistent session (created or
     // recovered via cookie/header) so it can be tracked after the browser
     // is closed and reopened.
-    const { session, token: mintedSessionToken } = await ensureCustomerSession(vendor.id, req, res);
     draft.customerSessionId = session.id;
 
     try {
