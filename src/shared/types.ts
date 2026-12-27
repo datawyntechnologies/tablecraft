@@ -342,6 +342,8 @@ export interface DiningTable {
   zone: string;
   status: 'vacant' | 'occupied';
   activeOrderIds: string[];
+  /** Dining-session id for the current occupancy epoch (QR dine-in orders). */
+  activeSessionId?: string;
 }
 
 export interface MenuModifier {
@@ -457,6 +459,12 @@ export interface Order {
   paymentVerifiedAt?: string;
   splitDetails?: SplitPaymentDetails;
   billId?: string;
+  /** QR-menu customer session that placed this order (browser continuity). */
+  customerSessionId?: string;
+  /** Table dining-session epoch this order belongs to. */
+  diningSessionId?: string;
+  /** SHA-256 hash of the per-order tracking token (never the raw token). */
+  trackTokenHash?: string;
   rating?: number;
   review?: string;
   ratedAt?: string;

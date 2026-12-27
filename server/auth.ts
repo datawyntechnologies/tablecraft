@@ -15,7 +15,10 @@ const SESSION_SECRET =
     ? process.env.SESSION_SECRET.trim()
     : crypto.randomBytes(32).toString('hex');
 
-const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+// Restaurant POS terminals stay logged in across full service days and
+// overnight; 12h expired mid-shift and broke billing actions. Sessions are
+// still bounded by sessionStorage (cleared when the tab/browser closes).
+const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
 export function hashPassword(plain: string): string {
   const salt = crypto.randomBytes(16).toString('hex');

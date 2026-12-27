@@ -145,6 +145,10 @@ const TableSchema = new Schema(
     zone: str,
     status: { type: String, enum: ['vacant', 'occupied'], default: 'vacant' },
     activeOrderIds: { type: [String], default: [] },
+    // Dining-session id for the current occupancy epoch. Set when the table
+    // flips vacant -> occupied, cleared when it returns to vacant, so a later
+    // visit never inherits a closed session.
+    activeSessionId: str,
     ord: { type: Number }, // preserves original array order for display
   },
   { timestamps: false, versionKey: false }
@@ -248,6 +252,15 @@ const OrderSchema = new Schema(
     paymentVerifiedAt: isoString,
     splitDetails: { type: Schema.Types.Mixed },
     billId: str,
+    // QR-menu customer continuity: links the order to the persistent customer
+    // session (browser) and the table's current dining session. Optional —
+    // pre-existing orders simply lack them.
+    customerSessionId: str,
+    diningSessionId: str,
+    // SHA-256 hash of the per-order tracking token. The raw token is returned
+    // once at checkout and never persisted, enabling secure cross-device
+    // order recovery via /api/public/orders/track/:token.
+    trackTokenHash: str,
     rating: Number,
     review: str,
     ratedAt: isoString,
@@ -261,7 +274,34 @@ OrderSchema.index({ vendorId: 1, createdAt: -1 });
 OrderSchema.index({ vendorId: 1, status: 1, createdAt: -1 });
 OrderSchema.index({ vendorId: 1, paymentStatus: 1 });
 OrderSchema.index({ paymentTransactionId: 1 }, { sparse: true });
+OrderSchema.index({ vendorId: 1, customerSessionId: 1, createdAt: -1 }, { sparse: true });
+OrderSchema.index({ trackTokenHash: 1 }, { unique: true, sparse: true });
 export const OrderModel = model('Order', OrderSchema, 'orders');
+
+// =========================================================================
+// CUSTOMER SESSIONS (QR-menu guest continuity)
+// One doc per browser/customer session per vendor. Only the SHA-256 hash of
+// the bearer token is stored — the raw token lives solely in the customer's
+// browser (localStorage + optional HttpOnly cookie). `expiresAt` is a Date so
+// a TTL index can garbage-collect dead sessions; orders are unaffected by
+// session expiry because they reference the session by id, not the token.
+// =========================================================================
+const CustomerSessionSchema = new Schema(
+  {
+    _id: str, // csess-…
+    vendorId: { type: String, required: true },
+    tokenHash: { type: String, required: true },
+    createdAt: isoString,
+    lastSeenAt: isoString,
+    expiresAt: { type: Date, required: true },
+    revokedAt: isoString,
+  },
+  { timestamps: false, versionKey: false }
+);
+CustomerSessionSchema.index({ tokenHash: 1 }, { unique: true });
+CustomerSessionSchema.index({ vendorId: 1, lastSeenAt: -1 });
+CustomerSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const CustomerSessionModel = model('CustomerSession', CustomerSessionSchema, 'customerSessions');
 
 const BillSchema = new Schema(
   {

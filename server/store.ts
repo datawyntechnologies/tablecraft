@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import type {
   Bill,
@@ -27,6 +28,7 @@ import {
   CampaignModel,
   CounterModel,
   CustomerModel,
+  CustomerSessionModel,
   LoginBrandingDraftModel,
   MenuCategoryModel,
   MenuItemModel,
@@ -124,6 +126,7 @@ export async function initStore(): Promise<void> {
       OfferRedemptionModel.init(),
       OfferUsageCounterModel.init(),
       LoginBrandingDraftModel.init(),
+      CustomerSessionModel.init(),
     ]);
   } catch (err) {
     mongoConnected = false;
@@ -590,6 +593,68 @@ export async function deleteTable(vendorId: string, tableId: string): Promise<bo
   return true;
 }
 
+function mintDiningSessionId(): string {
+  return `dsess-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+/**
+ * Attach a dine-in order to its table and resolve the table's active dining
+ * session. The session claim is atomic: the first concurrent order mints
+ * `activeSessionId` via a conditional findOneAndUpdate; concurrent losers
+ * fail the filter, re-read the winner's id, and join the same session — so
+ * simultaneous orders at a vacant table can never split into two sessions.
+ * `{activeSessionId: null}` matches both missing and null fields.
+ */
+export async function attachOrderToTableSession(
+  vendorId: string,
+  tableId: string,
+  orderId: string
+): Promise<{ table: DiningTable | null; diningSessionId?: string }> {
+  const session = ambientSession();
+  const newSessionId = mintDiningSessionId();
+
+  const claimed = (await TableModel.findOneAndUpdate(
+    { _id: tableId, vendorId, activeSessionId: null },
+    {
+      $set: { status: 'occupied', activeSessionId: newSessionId },
+      $addToSet: { activeOrderIds: orderId },
+    },
+    { new: true, session, lean: true }
+  ).lean()) as AnyDoc | null;
+  if (claimed) {
+    return { table: dom<DiningTable>(claimed)!, diningSessionId: newSessionId };
+  }
+
+  // Session already exists (or table doc missing — handled below).
+  const updated = (await TableModel.findOneAndUpdate(
+    { _id: tableId, vendorId },
+    { $set: { status: 'occupied' }, $addToSet: { activeOrderIds: orderId } },
+    { new: true, session, lean: true }
+  ).lean()) as AnyDoc | null;
+  if (!updated) return { table: null };
+
+  let sid = updated.activeSessionId as string | undefined;
+  if (!sid) {
+    // Pathological: field still absent (legacy doc raced). Claim once more.
+    const sid2 = mintDiningSessionId();
+    const reclaim = (await TableModel.findOneAndUpdate(
+      { _id: tableId, vendorId, activeSessionId: null },
+      { $set: { activeSessionId: sid2 } },
+      { new: true, session, lean: true }
+    ).lean()) as AnyDoc | null;
+    sid = reclaim ? sid2 : undefined;
+    if (!sid) {
+      const fresh = (await TableModel.findOne({ _id: tableId, vendorId }, null, {
+        session,
+        lean: true,
+      }).lean()) as AnyDoc | null;
+      sid = fresh?.activeSessionId as string | undefined;
+    }
+  }
+  updated.activeSessionId = sid;
+  return { table: dom<DiningTable>(updated)!, diningSessionId: sid };
+}
+
 // =========================================================================
 // MENU ITEMS
 // =========================================================================
@@ -672,6 +737,68 @@ export async function updateOrder(
 export async function deleteOrder(vendorId: string, orderId: string): Promise<boolean> {
   const res = await OrderModel.deleteOne({ _id: orderId, vendorId }, { session: ambientSession() });
   return res.deletedCount > 0;
+}
+
+/** Order lookup by per-order tracking token hash (cross-device recovery). */
+export async function getOrderByTrackTokenHash(tokenHash: string): Promise<Order | undefined> {
+  const d = await OrderModel.findOne({ trackTokenHash: tokenHash }).lean();
+  return dom<Order>(d as AnyDoc);
+}
+
+/** Orders placed by a QR-menu customer session, newest first. Vendor-scoped. */
+export async function listOrdersByCustomerSession(
+  vendorId: string,
+  customerSessionId: string,
+  limit = 50
+): Promise<Order[]> {
+  const docs = await OrderModel.find({ vendorId, customerSessionId })
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(Math.min(100, Math.max(1, limit)))
+    .lean();
+  return domMany<Order>(docs as AnyDoc[]);
+}
+
+// =========================================================================
+// CUSTOMER SESSIONS (QR-menu guest continuity)
+// =========================================================================
+export interface CustomerSession {
+  id: string;
+  vendorId: string;
+  tokenHash: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: Date;
+  revokedAt?: string;
+}
+
+export async function createCustomerSession(session: CustomerSession): Promise<CustomerSession> {
+  await CustomerSessionModel.insertMany([doc(session)], { session: ambientSession() });
+  return session;
+}
+
+export async function getCustomerSessionByTokenHash(
+  vendorId: string,
+  tokenHash: string
+): Promise<CustomerSession | undefined> {
+  const d = await CustomerSessionModel.findOne({ vendorId, tokenHash }).lean();
+  return dom<CustomerSession>(d as AnyDoc);
+}
+
+export async function touchCustomerSession(id: string, expiresAt: Date): Promise<void> {
+  const now = new Date().toISOString();
+  await CustomerSessionModel.updateOne(
+    { _id: id },
+    { $set: { lastSeenAt: now, expiresAt } },
+    { session: ambientSession() }
+  );
+}
+
+export async function revokeCustomerSession(id: string): Promise<void> {
+  await CustomerSessionModel.updateOne(
+    { _id: id },
+    { $set: { revokedAt: new Date().toISOString() } },
+    { session: ambientSession() }
+  );
 }
 
 // =========================================================================
@@ -1240,6 +1367,7 @@ export {
   CampaignModel,
   CounterModel,
   CustomerModel,
+  CustomerSessionModel,
   LoginBrandingDraftModel,
   MenuCategoryModel,
   MenuItemModel,

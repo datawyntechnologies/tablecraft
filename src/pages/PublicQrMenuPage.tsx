@@ -12,7 +12,9 @@ import {
   CheckCircle2,
   ChefHat,
   ChevronRight,
+  ClipboardList,
   Clock,
+  Copy,
   CreditCard,
   Home,
   LayoutGrid,
@@ -21,6 +23,7 @@ import {
   Minus,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShoppingBag,
@@ -106,6 +109,14 @@ function getTrackerSteps(orderType?: OrderType): { key: OrderStatus; label: stri
     { key: 'completed', label: 'Completed', subtitle: 'Thank you for dining with us' },
   ];
 }
+
+const ORDER_STATUS_META: Record<OrderStatus, { label: string; badge: string }> = {
+  placed: { label: 'Order Placed', badge: 'bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-200' },
+  preparing: { label: 'Preparing', badge: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' },
+  ready: { label: 'Ready', badge: 'bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300' },
+  completed: { label: 'Completed', badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300' },
+  cancelled: { label: 'Cancelled', badge: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300' },
+};
 
 function DietarySquare({ dietary }: { dietary: DietaryType }) {
   const isNonVeg = dietary === 'non_veg';
@@ -277,6 +288,22 @@ export default function PublicQrMenuPage() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState('');
 
+  // Persistent customer session & "My Orders" recovery. The session token is
+  // server-issued, vendor-scoped, and survives browser restarts via
+  // localStorage (the API is cross-origin, so a header carries it; an
+  // HttpOnly cookie is also set for same-origin deployments).
+  const customerSessionKey = `tc_cs_${vendorSlug.toLowerCase()}`;
+  const trackTokensKey = `tc_tracks_${vendorSlug.toLowerCase()}`;
+  const sessionTokenRef = useRef('');
+  // Single-flight guard: exactly one session bootstrap request per page load,
+  // shared by the mount effect and order placement, so concurrent first-time
+  // requests can never mint competing sessions in this browser.
+  const sessionPromiseRef = useRef<Promise<void> | null>(null);
+  const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [myOrdersOpen, setMyOrdersOpen] = useState(false);
+  const [myOrdersLoading, setMyOrdersLoading] = useState(false);
+  const [myOrdersError, setMyOrdersError] = useState('');
+
   // Sync URL query params (table, mode, promo) whenever a Table QR is scanned/navigated
   useEffect(() => {
     if (tableQueryParam) {
@@ -437,9 +464,161 @@ export default function PublicQrMenuPage() {
     };
   }, [vendor]);
 
+  const persistSessionToken = (token?: string) => {
+    if (!token) return;
+    sessionTokenRef.current = token;
+    try {
+      localStorage.setItem(customerSessionKey, token);
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  const sessionHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (sessionTokenRef.current) headers['x-customer-session'] = sessionTokenRef.current;
+    return headers;
+  };
+
+  // Fetch this customer's orders for the "My Orders" sheet.
+  const loadMyOrders = useCallback(
+    async (showLoading = true) => {
+      if (!vendorSlug) return;
+      if (showLoading) {
+        setMyOrdersLoading(true);
+        setMyOrdersError('');
+      }
+      try {
+        const res = await fetch(
+          apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/orders`),
+          { headers: sessionHeaders(), credentials: 'include' }
+        );
+        const data = (await res.json().catch(() => ({}))) as { orders?: Order[]; error?: string };
+        if (res.status === 401) {
+          setMyOrders([]);
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || 'Could not load your orders.');
+        setMyOrders(data.orders || []);
+      } catch (err) {
+        setMyOrdersError((err as Error).message || 'Could not load your orders.');
+      } finally {
+        if (showLoading) setMyOrdersLoading(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vendorSlug]
+  );
+
+  // Create or recover the persistent customer session, then silently prefetch
+  // this customer's orders so "My Orders" is instant when opened. Deduped via
+  // sessionPromiseRef — order placement awaits the same promise.
+  const ensureCustomerSession = useCallback(() => {
+    if (!sessionPromiseRef.current) {
+      sessionPromiseRef.current = (async () => {
+        try {
+          const stored =
+            typeof window !== 'undefined' ? localStorage.getItem(customerSessionKey) || '' : '';
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (stored) headers['x-customer-session'] = stored;
+          const res = await fetch(
+            apiUrl(`/api/public/vendors/${encodeURIComponent(vendorSlug)}/session`),
+            { method: 'POST', headers, credentials: 'include', body: '{}' }
+          );
+          const data = (await res.json().catch(() => ({}))) as { token?: string };
+          const token = data.token || (res.ok ? stored : '');
+          // A token minted by order placement always wins over a slower
+          // bootstrap response — the browser converges on one session.
+          if (token && !sessionTokenRef.current) {
+            persistSessionToken(token);
+          }
+          void loadMyOrders(false);
+        } catch {
+          /* session bootstrap is best-effort; ordering still works without it */
+        }
+      })();
+    }
+    return sessionPromiseRef.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vendorSlug, customerSessionKey, loadMyOrders]);
+
+  useEffect(() => {
+    if (vendor) void ensureCustomerSession();
+  }, [vendor?.id, ensureCustomerSession]);
+
+  // Secure cross-device recovery: /r/:slug?track=<token> resolves a single
+  // order through its tracking token, then normalizes to ?order=<id>.
+  const trackParam = searchParams.get('track') || '';
+  useEffect(() => {
+    if (!trackParam || !/^tkt_[A-Za-z0-9_-]{20,64}$/.test(trackParam)) return;
+    let cancelled = false;
+    fetch(apiUrl(`/api/public/orders/track/${encodeURIComponent(trackParam)}`), {
+      credentials: 'include',
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d?.order) return;
+        setTrackedOrder(d.order as Order);
+        setSearchParams(
+          {
+            ...(orderType === 'dine_in' ? { table: selectedTableNumber, mode: 'dine_in' } : { mode: orderType }),
+            order: (d.order as Order).id,
+          },
+          { replace: true }
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackParam]);
+
+  const openMyOrders = () => {
+    setMyOrdersOpen(true);
+    void loadMyOrders();
+  };
+
+  const viewMyOrder = (order: Order) => {
+    setTrackedOrder(order);
+    setSearchParams({
+      ...(orderType === 'dine_in' ? { table: selectedTableNumber, mode: 'dine_in' } : { mode: orderType }),
+      order: order.id,
+    });
+    setMyOrdersOpen(false);
+    setTimeout(() => {
+      document.getElementById('live-order-tracker')?.scrollIntoView({ behavior: 'smooth' });
+    }, 150);
+  };
+
+  const trackTokenFor = (orderId: string): string => {
+    try {
+      const map = JSON.parse(localStorage.getItem(trackTokensKey) || '{}') as Record<string, string>;
+      return map[orderId] || '';
+    } catch {
+      return '';
+    }
+  };
+
+  const copyTrackLink = async (orderId: string) => {
+    const token = trackTokenFor(orderId);
+    if (!token || !vendor) return;
+    const url = `${window.location.origin}/r/${vendor.slug}?track=${encodeURIComponent(token)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      /* clipboard unavailable */
+    }
+  };
+
   useEffect(() => {
     if (!orderParam) return;
-    fetch(apiUrl(`/api/public/orders/${encodeURIComponent(orderParam)}`))
+    const headers: Record<string, string> = {};
+    if (sessionTokenRef.current) headers['x-customer-session'] = sessionTokenRef.current;
+    fetch(apiUrl(`/api/public/orders/${encodeURIComponent(orderParam)}`), {
+      headers,
+      credentials: 'include',
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.order) setTrackedOrder(d.order);
@@ -450,8 +629,13 @@ export default function PublicQrMenuPage() {
   const wsRooms = useMemo(() => {
     const r = [`public:${vendorSlug}`];
     if (trackedOrder?.id) r.push(`order:${trackedOrder.id}`);
+    // Live status updates for every order in "My Orders" (capped to keep the
+    // room list small; the list itself is capped server-side at 50).
+    for (const o of myOrders.slice(0, 8)) {
+      if (o.id !== trackedOrder?.id) r.push(`order:${o.id}`);
+    }
     return r;
-  }, [vendorSlug, trackedOrder?.id]);
+  }, [vendorSlug, trackedOrder?.id, myOrders]);
 
   useWebSocket(wsRooms, (evt) => {
     if (evt.type === 'vendor:updated') {
@@ -483,8 +667,15 @@ export default function PublicQrMenuPage() {
       });
     } else if (evt.type === 'menu:updated' || evt.type === 'review:updated') {
       loadStorefront();
-    } else if (evt.type === 'order:updated' && trackedOrder && evt.orderId === trackedOrder.id) {
-      setTrackedOrder(evt.payload as Order);
+    } else if (evt.type === 'order:updated') {
+      const updated = evt.payload as Order;
+      if (trackedOrder && evt.orderId === trackedOrder.id) {
+        setTrackedOrder(updated);
+      }
+      setMyOrders((prev) => prev.map((o) => (o.id === evt.orderId ? updated : o)));
+    } else if (evt.type === 'order:deleted' && evt.orderId) {
+      setMyOrders((prev) => prev.filter((o) => o.id !== evt.orderId));
+      if (trackedOrder?.id === evt.orderId) setTrackedOrder(null);
     }
   });
 
@@ -506,10 +697,17 @@ export default function PublicQrMenuPage() {
     ];
   }, [menuItems, vendor?.settings.heroBannerUrl, vendor?.settings.menuCategories]);
 
+  // While a modal overlay (offer popup, cart, product/payment sheets, splash)
+  // is open, taps/Escape belong to that modal — they must not also dismiss
+  // the category panel.
+  const modalOverlayOpen = Boolean(
+    showSplash || detailDish || offerPopupOpen || cartOpen || gatewayModalOpen
+  );
+
   // Close the compact category panel on Escape or on any pointer-down outside
   // the panel/toggle. The panel stays open while the customer keeps filtering.
   useEffect(() => {
-    if (!catDrawerOpen) return;
+    if (!catDrawerOpen || modalOverlayOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setCatDrawerOpen(false);
     };
@@ -524,7 +722,7 @@ export default function PublicQrMenuPage() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, [catDrawerOpen]);
+  }, [catDrawerOpen, modalOverlayOpen]);
 
   const selectCategory = useCallback(
     (name: string) => {
@@ -840,7 +1038,8 @@ export default function PublicQrMenuPage() {
         apiUrl(`/api/public/orders/${encodeURIComponent(trackedOrder.id)}/rating`),
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+          credentials: 'include',
           body: JSON.stringify({ rating: ratingStars, review: ratingText.trim() || undefined }),
         }
       );
@@ -918,7 +1117,8 @@ export default function PublicQrMenuPage() {
         apiUrl(`/api/public/orders/${encodeURIComponent(trackedOrder.id)}/cancel`),
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+          credentials: 'include',
           body: JSON.stringify({
             reason: cancelReason,
             details: cancelDetails.trim() || undefined,
@@ -943,8 +1143,19 @@ export default function PublicQrMenuPage() {
     }
   };
 
-  const finalizeCheckoutSuccess = (order: Order) => {
+  const finalizeCheckoutSuccess = (order: Order, trackingToken?: string) => {
     setTrackedOrder(order);
+    // Keep the per-order tracking token so the customer can recover this
+    // order on another device via a secure link (never the order id alone).
+    if (trackingToken) {
+      try {
+        const map = JSON.parse(localStorage.getItem(trackTokensKey) || '{}') as Record<string, string>;
+        map[order.id] = trackingToken;
+        localStorage.setItem(trackTokensKey, JSON.stringify(map));
+      } catch {
+        /* storage unavailable */
+      }
+    }
     if (typeof window !== 'undefined') {
       if (customerName.trim()) sessionStorage.setItem('tc_guest_name', customerName.trim());
       if (customerPhone.trim()) sessionStorage.setItem('tc_guest_phone', customerPhone.trim());
@@ -952,6 +1163,8 @@ export default function PublicQrMenuPage() {
     }
     // Redemption consumed — refresh badge counts without a page reload.
     void loadOfferStatuses();
+    // Surface the new order in "My Orders" immediately.
+    setMyOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
     setSearchParams({
       ...(orderType === 'dine_in' ? { table: selectedTableNumber, mode: 'dine_in' } : { mode: orderType }),
       order: order.id,
@@ -974,6 +1187,10 @@ export default function PublicQrMenuPage() {
     }
     setCheckoutError('');
     setPlacingOrder(true);
+    // Ensure the persistent customer session exists before submitting so the
+    // order is linked server-side and concurrent first-time requests share
+    // one session promise instead of racing.
+    await ensureCustomerSession();
     const orderPayload = {
       orderType,
       tableNumber: orderType === 'dine_in' ? selectedTableNumber : undefined,
@@ -995,13 +1212,15 @@ export default function PublicQrMenuPage() {
       if (paymentMethod === 'upi' || paymentMethod === 'card') {
         const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/payment-intent`), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+          credentials: 'include',
           body: JSON.stringify(orderPayload),
         });
-        const intentData = (await res.json()) as PaymentIntentResponse & { error?: string };
+        const intentData = (await res.json()) as PaymentIntentResponse & { error?: string; sessionToken?: string };
         if (!res.ok) {
           throw new Error(intentData.error || 'Could not start payment gateway.');
         }
+        persistSessionToken(intentData.sessionToken);
         setGatewayIntent(intentData);
         setGatewayModalOpen(true);
         return;
@@ -1009,14 +1228,16 @@ export default function PublicQrMenuPage() {
 
       const res = await fetch(apiUrl(`/api/public/vendors/${encodeURIComponent(vendor.slug)}/orders`), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+        credentials: 'include',
         body: JSON.stringify(orderPayload),
       });
-      const data = (await res.json()) as { order?: Order; bill?: Bill | null; error?: string };
+      const data = (await res.json()) as { order?: Order; bill?: Bill | null; trackingToken?: string; sessionToken?: string; error?: string };
       if (!res.ok || !data.order) {
         throw new Error(data.error || 'Could not place order.');
       }
-      finalizeCheckoutSuccess(data.order);
+      persistSessionToken(data.sessionToken);
+      finalizeCheckoutSuccess(data.order, data.trackingToken);
     } catch (err) {
       setCheckoutError((err as Error).message);
     } finally {
@@ -1148,13 +1369,6 @@ export default function PublicQrMenuPage() {
         : []),
     ];
 
-  const cycleOrderMode = () => {
-    if (availableOrderModes.length <= 1) return;
-    const idx = availableOrderModes.findIndex((m) => m.key === orderType);
-    const next = availableOrderModes[(idx + 1) % availableOrderModes.length];
-    setOrderType(next.key);
-  };
-
   const etaMinutes =
     trackedOrder?.orderType === 'delivery'
       ? otConfig.estimatedDeliveryMins
@@ -1250,6 +1464,19 @@ export default function PublicQrMenuPage() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={openMyOrders}
+              aria-label="My orders"
+              className="w-10 h-10 rounded-xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 flex items-center justify-center relative cursor-pointer shadow-xs"
+            >
+              <ClipboardList className="w-4 h-4 text-stone-800 dark:text-stone-200" />
+              {myOrders.length > 0 && (
+                <span className="absolute top-1 right-1 min-w-4 h-4 px-0.5 rounded-full bg-[var(--tc-primary)] text-white text-[9px] font-bold flex items-center justify-center">
+                  {myOrders.length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1352,8 +1579,21 @@ export default function PublicQrMenuPage() {
             )}
           </div>
 
-          {/* Right: Offer Pill + Cart Summary Button */}
+          {/* Right: My Orders + Offer Pill + Cart Summary Button */}
           <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={openMyOrders}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-bold text-stone-900 dark:text-white cursor-pointer whitespace-nowrap shadow-xs"
+            >
+              <ClipboardList className="w-3.5 h-3.5" style={{ color: primary }} />
+              <span>My Orders</span>
+              {myOrders.length > 0 && (
+                <span className="font-mono tabular-nums text-[10px] text-stone-500 dark:text-stone-400">
+                  {myOrders.length}
+                </span>
+              )}
+            </button>
             {(popupCfg?.enabled || activeOffers.length > 0) && (
               <button
                 type="button"
@@ -2672,19 +2912,21 @@ export default function PublicQrMenuPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (trackedOrder) {
-                document.getElementById('live-order-tracker')?.scrollIntoView({ behavior: 'smooth' });
-              } else {
-                cycleOrderMode();
-              }
-            }}
+            onClick={openMyOrders}
             className="min-h-[44px] flex flex-col items-center justify-center text-stone-600 dark:text-stone-300 cursor-pointer"
           >
-            <ShoppingBag className="w-4 h-4" />
-            <span className="text-[10px] font-medium mt-0.5 truncate max-w-[74px]">
-              {trackedOrder ? 'Track' : orderType === 'dine_in' ? 'Dine-In' : orderType === 'takeaway' ? 'Takeaway' : 'Delivery'}
+            <span className="relative">
+              <ClipboardList className="w-4 h-4" />
+              {myOrders.length > 0 && (
+                <span
+                  className="absolute -top-1.5 -right-2 min-w-3.5 h-3.5 px-0.5 rounded-full text-white text-[8px] font-bold flex items-center justify-center"
+                  style={{ backgroundColor: primary }}
+                >
+                  {myOrders.length}
+                </span>
+              )}
             </span>
+            <span className="text-[10px] font-medium mt-0.5 truncate max-w-[74px]">Orders</span>
           </button>
         </nav>
       )}
@@ -3099,6 +3341,162 @@ export default function PublicQrMenuPage() {
         </div>
       )}
 
+      {/* My Orders sheet — persistent customer order recovery */}
+      {myOrdersOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-stretch sm:justify-end"
+          onClick={() => setMyOrdersOpen(false)}
+        >
+          <div
+            className="w-full max-w-full sm:max-w-md bg-white dark:bg-[#1C1917] max-h-[92vh] sm:max-h-full sm:h-full rounded-t-3xl sm:rounded-none flex flex-col overflow-hidden border-t sm:border-t-0 sm:border-l border-stone-200 dark:border-stone-800 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sm:hidden pt-3 pb-1 flex justify-center">
+              <span className="w-10 h-1.5 rounded-full bg-stone-300 dark:bg-stone-700" aria-hidden="true" />
+            </div>
+
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between min-w-0">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-stone-950 dark:text-white">
+                  My Orders
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                  {vendor.settings.restaurantName}
+                  {myOrders.length > 0 ? ` · ${myOrders.length} order${myOrders.length === 1 ? '' : 's'}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMyOrdersOpen(false)}
+                className="w-10 h-10 rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Close my orders"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-3">
+              {myOrdersLoading ? (
+                <div className="py-14 flex flex-col items-center gap-3 text-stone-500 dark:text-stone-400">
+                  <RefreshCw className="w-5 h-5 animate-spin" />
+                  <p className="text-sm">Loading your orders…</p>
+                </div>
+              ) : myOrdersError ? (
+                <div className="py-10 flex flex-col items-center gap-3 text-center">
+                  <p className="text-sm text-red-600 dark:text-red-400">{myOrdersError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadMyOrders()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-bold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry
+                  </button>
+                </div>
+              ) : myOrders.length === 0 ? (
+                <div className="py-14 flex flex-col items-center gap-3 text-center">
+                  <ClipboardList className="w-8 h-8 text-stone-300 dark:text-stone-600" />
+                  <div>
+                    <p className="text-sm font-bold text-stone-800 dark:text-stone-200">No orders yet</p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                      Orders you place will show up here, even after you close the browser.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                myOrders.map((o) => {
+                  const meta = ORDER_STATUS_META[o.status] || ORDER_STATUS_META.placed;
+                  const itemSummary = o.items
+                    .slice(0, 3)
+                    .map((i) => `${i.qty}× ${i.name}`)
+                    .join(', ');
+                  const extraCount = o.items.length - 3;
+                  const trackToken = trackTokenFor(o.id);
+                  return (
+                    <div
+                      key={o.id}
+                      className="p-3.5 rounded-2xl bg-[#FAF6F0] dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <p className="font-mono text-xs font-bold text-stone-950 dark:text-white">
+                            #{o.orderNumber}
+                          </p>
+                          <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                            {o.orderType === 'delivery'
+                              ? 'Delivery'
+                              : o.orderType === 'takeaway'
+                                ? 'Takeaway'
+                                : `Dine-In${o.tableNumber ? ` · Table ${o.tableNumber}` : ''}`}
+                            {' · '}
+                            {new Date(o.createdAt).toLocaleString([], {
+                              day: 'numeric',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${meta.badge}`}
+                        >
+                          {meta.label}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-stone-600 dark:text-stone-300 truncate">
+                        {itemSummary}
+                        {extraCount > 0 ? ` +${extraCount} more` : ''}
+                      </p>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-200/70 dark:border-stone-800">
+                        <div className="flex items-center gap-2 text-[11px] min-w-0">
+                          <span className="font-mono font-bold text-stone-900 dark:text-white tabular-nums">
+                            {cur}
+                            {o.total.toFixed(2)}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide ${
+                              o.paymentStatus === 'paid'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                : 'bg-stone-200/80 text-stone-600 dark:bg-stone-800 dark:text-stone-400'
+                            }`}
+                          >
+                            {o.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {trackToken && (
+                            <button
+                              type="button"
+                              onClick={() => void copyTrackLink(o.id)}
+                              aria-label="Copy secure tracking link"
+                              title="Copy secure tracking link"
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => viewMyOrder(o)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold text-white cursor-pointer"
+                            style={{ backgroundColor: primary }}
+                          >
+                            Track
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Payment Gateway Modal for UPI & Card Checkout */}
       {payModalMounted && (
         <React.Suspense fallback={null}>
@@ -3114,7 +3512,7 @@ export default function PublicQrMenuPage() {
               setGatewayModalOpen(false);
               setGatewayIntent(null);
             }}
-            onVerified={({ order }) => finalizeCheckoutSuccess(order)}
+            onVerified={({ order, trackingToken }) => finalizeCheckoutSuccess(order, trackingToken)}
           />
         </React.Suspense>
       )}
@@ -3160,7 +3558,7 @@ export default function PublicQrMenuPage() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: reduceMotion ? 0 : 0.3, delay: 0.4 }}
-          className={`fixed top-1/2 z-40 -translate-y-1/2 flex flex-col items-center justify-center gap-2 rounded-r-xl border border-l-0 border-stone-200/90 dark:border-stone-800 bg-white/95 dark:bg-[#1C1917]/95 backdrop-blur-md px-2 py-3 shadow-lg cursor-pointer transition-[left] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${catDrawerOpen
+          className={`fixed top-1/2 z-40 -translate-y-1/2 flex flex-col items-center justify-center gap-2 rounded-r-xl border border-l-0 border-stone-200/90 dark:border-stone-800 bg-white/95 dark:bg-[#1C1917]/95 backdrop-blur-md px-2 py-3 shadow-lg cursor-pointer select-none touch-manipulation transition-[left] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${catDrawerOpen
               ? 'left-[calc(172px+env(safe-area-inset-left))] sm:left-[calc(184px+env(safe-area-inset-left))] md:left-[calc(196px+env(safe-area-inset-left))]'
               : 'left-[0]'
             }`}

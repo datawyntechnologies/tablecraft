@@ -116,6 +116,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch(apiUrl(url), { ...init, headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 401) {
+          // Token expired or was invalidated — drop the dead session so the
+          // vendor/admin layout guards redirect to login instead of leaving
+          // the user on a page that looks signed in but fails every request.
+          setToken(null);
+          setUser(null);
+          setVendor(null);
+          setPermissions(null);
+          setRoleName(null);
+          setVendorUser(null);
+          writeStoredSession(null);
+        }
         throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
       }
       return data as T;

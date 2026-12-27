@@ -44,7 +44,7 @@ interface PaymentGatewayModalProps {
   customerEmail?: string;
   primaryColor: string;
   onClose: () => void;
-  onVerified: (result: { order: Order; bill: Bill | null }) => void;
+  onVerified: (result: { order: Order; bill: Bill | null; trackingToken?: string }) => void;
 }
 
 function loadExternalScript(src: string): Promise<void> {
@@ -204,7 +204,7 @@ export function PaymentGatewayModal({
       setCardNumber('');
       setCardExpiry('');
       setCardCvv('');
-      onVerified({ order: data.order, bill: data.bill ?? null });
+      onVerified({ order: data.order, bill: data.bill ?? null, trackingToken: data.trackingToken });
     } catch (err) {
       setError((err as Error).message);
     } finally {

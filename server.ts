@@ -34,6 +34,11 @@ import {
 } from './server/payments.js';
 import { attachWebSocketServer, broadcastEvent, fetchEventsSince } from './server/realtime.js';
 import {
+  ensureCustomerSession,
+  hashCustomerSessionToken,
+  resolveCustomerSession,
+} from './server/customer-sessions.js';
+import {
   allModulesEnabled,
   defaultOrderTypes,
   defaultPaymentMethods,
@@ -52,6 +57,7 @@ import {
   addVendor,
   addVendorRole,
   addVendorUser,
+  attachOrderToTableSession,
   deleteBill,
   deleteCustomer,
   deleteLoginBrandingDraft,
@@ -73,6 +79,7 @@ import {
   getLoginBrandingDraft,
   getOrderById,
   getOrderByIdGlobal,
+  getOrderByTrackTokenHash,
   getPlatformAnalytics,
   getPlatformSettings,
   getPublishedReviewStats,
@@ -96,6 +103,8 @@ import {
   listNotificationLogsPage,
   listNotificationTemplates,
   listOrders,
+  listOrdersByCustomerSession,
+  revokeCustomerSession,
   listPublishedReviews,
   listRecentReviews,
   listReviews,
@@ -296,6 +305,43 @@ import type {
 } from './src/shared/types.js';
 
 const PORT = Number(process.env.PORT) || 3000;
+
+/**
+ * Public-safe order shape for anonymous/semi-public surfaces: the legacy
+ * ?order= tracker links, ?track= recovery, the customer session order list,
+ * and the publicly subscribable `order:<id>` realtime room. Strips customer
+ * contact details, delivery address, payment split internals, session ids and
+ * the tracking-token hash — none of which the storefront needs.
+ */
+function publicOrderPayload(order: Order): Order {
+  const {
+    customerPhone: _customerPhone,
+    customerEmail: _customerEmail,
+    deliveryAddress: _deliveryAddress,
+    splitDetails: _splitDetails,
+    customerSessionId: _customerSessionId,
+    diningSessionId: _diningSessionId,
+    trackTokenHash: _trackTokenHash,
+    ...rest
+  } = order;
+  return rest;
+}
+
+/**
+ * Order status broadcasts go to two audiences with different trust levels:
+ * the vendor room gets the full document (POS/KDS need everything); the
+ * public `order:<id>` room only ever receives the sanitized payload.
+ */
+function broadcastOrderUpdated(vendorId: string, order: Order): void {
+  broadcastEvent(
+    { type: 'order:updated', vendorId, orderId: order.id, payload: order },
+    [`vendor:${vendorId}`]
+  );
+  broadcastEvent(
+    { type: 'order:updated', vendorId, orderId: order.id, payload: publicOrderPayload(order) },
+    [`order:${order.id}`]
+  );
+}
 
 function sanitizeDietaryTags(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -645,7 +691,7 @@ function configureApp(app: express.Express): void {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With,X-Customer-Session');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
     }
     if (req.method === 'OPTIONS') {
@@ -2795,6 +2841,9 @@ function configureApp(app: express.Express): void {
           ...t,
           status: stillOpen.length > 0 ? 'occupied' : 'vacant',
           activeOrderIds: stillOpen.map((o) => o.id),
+          // Close the dining session when the table frees; the next visit
+          // opens a fresh one instead of inheriting a closed session.
+          activeSessionId: stillOpen.length > 0 ? t.activeSessionId : undefined,
         }));
       }
       return { updated, updatedTable };
@@ -2842,10 +2891,7 @@ function configureApp(app: express.Express): void {
       });
     }
 
-    broadcastEvent(
-      { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
-      [`vendor:${vendorId}`, `order:${updated.id}`]
-    );
+    broadcastOrderUpdated(vendorId, updated);
     void trackFeatureUsage(vendorId, status === 'preparing' || status === 'ready' ? 'kitchen_display' : 'order_management', `status_${status}`);
     res.json({ order: updated });
   });
@@ -3031,16 +3077,16 @@ function configureApp(app: express.Express): void {
         });
       }
 
-      await addOrder(order);
-
+      // POS dine-in orders join the table's current dining session via the
+      // same atomic claim as QR orders — concurrent orders share one session.
       let updatedTable: DiningTable | null = null;
       if (table && !settle) {
-        updatedTable = await updateTable(vendorId, table.id, (t) => ({
-          ...t,
-          status: 'occupied',
-          activeOrderIds: [...t.activeOrderIds, order.id],
-        }));
+        const attach = await attachOrderToTableSession(vendorId, table.id, order.id);
+        updatedTable = attach.table;
+        order.diningSessionId = attach.diningSessionId ?? updatedTable?.activeSessionId;
       }
+
+      await addOrder(order);
 
       const customer = await upsertCustomerFromOrder(order);
       return { order, createdBill, customer, updatedTable };
@@ -3173,6 +3219,7 @@ function configureApp(app: express.Express): void {
           ...t,
           status: remaining.length > 0 ? 'occupied' : 'vacant',
           activeOrderIds: remaining.map((o) => o.id),
+          activeSessionId: remaining.length > 0 ? t.activeSessionId : undefined,
         }));
       }
 
@@ -3181,10 +3228,7 @@ function configureApp(app: express.Express): void {
 
     // ---- Post-commit: realtime events ----
     for (const updatedOrder of updatedOrders) {
-      broadcastEvent(
-        { type: 'order:updated', vendorId, orderId: updatedOrder.id, payload: updatedOrder },
-        [`vendor:${vendorId}`, `order:${updatedOrder.id}`]
-      );
+      broadcastOrderUpdated(vendorId, updatedOrder);
     }
     if (updatedTable) {
       broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
@@ -3292,6 +3336,7 @@ function configureApp(app: express.Express): void {
           ...t,
           status: remaining.length > 0 ? 'occupied' : 'vacant',
           activeOrderIds: remaining.map((o) => o.id),
+          activeSessionId: remaining.length > 0 ? t.activeSessionId : undefined,
         }));
         if (updatedTable) updatedTables.push(updatedTable);
       }
@@ -3301,10 +3346,7 @@ function configureApp(app: express.Express): void {
 
     // ---- Post-commit: realtime events ----
     for (const updated of revertedOrders) {
-      broadcastEvent(
-        { type: 'order:updated', vendorId, orderId: updated.id, payload: updated },
-        [`vendor:${vendorId}`, `order:${updated.id}`]
-      );
+      broadcastOrderUpdated(vendorId, updated);
     }
     for (const updatedTable of updatedTables) {
       broadcastEvent({ type: 'table:updated', vendorId, payload: updatedTable }, [`vendor:${vendorId}`]);
@@ -5620,6 +5662,96 @@ function configureApp(app: express.Express): void {
     res.json(result);
   });
 
+  // =========================================================================
+  // CUSTOMER SESSION CONTINUITY (QR-menu guests)
+  // A persistent, vendor-scoped session lets a customer close the browser and
+  // later recover their orders via "My Orders". Only a SHA-256 hash of the
+  // bearer token is stored server-side; the raw token is returned once.
+  // =========================================================================
+  app.post('/api/public/vendors/:slug/session', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    if (vendor.status === 'suspended') {
+      res.status(403).json({ error: 'This restaurant is currently unavailable.' });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('cust-session', `${vendor.id}:${ip}`, 30, 60 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+    const { session, token } = await ensureCustomerSession(vendor.id, req, res);
+    res.json({
+      ok: true,
+      expiresAt: session.expiresAt.toISOString(),
+      // Raw token is only ever returned at creation — never logged or re-sent.
+      ...(token ? { token } : {}),
+    });
+  });
+
+  // Revoke the caller's own session (e.g. shared device sign-out). Orders
+  // already placed are unaffected — they reference the session by id.
+  app.delete('/api/public/vendors/:slug/session', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    const session = await resolveCustomerSession(vendor.id, req);
+    if (!session) {
+      res.status(401).json({ error: 'No active customer session.' });
+      return;
+    }
+    await revokeCustomerSession(session.id);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ ok: true });
+  });
+
+  app.get('/api/public/vendors/:slug/orders', async (req, res) => {
+    const vendor = await getVendorBySlug(req.params.slug);
+    if (!vendor) {
+      res.status(404).json({ error: 'Restaurant not found.' });
+      return;
+    }
+    const session = await resolveCustomerSession(vendor.id, req);
+    if (!session) {
+      res.status(401).json({ error: 'No active customer session. Please reopen the menu and place an order.' });
+      return;
+    }
+    const orders = await listOrdersByCustomerSession(vendor.id, session.id, 50);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ orders: orders.map(publicOrderPayload) });
+  });
+
+  // Secure per-order recovery for other devices / cleared storage. The
+  // tracking token is a 192-bit random value shown once at checkout; only its
+  // hash is stored, so order ids/numbers alone can never authorize access.
+  app.get('/api/public/orders/track/:token', async (req, res) => {
+    const token = String(req.params.token || '');
+    if (!/^tkt_[A-Za-z0-9_-]{20,64}$/.test(token)) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const allowed = await checkPersistentRateLimit('order-track', ip, 60, 60 * 60_000);
+    if (!allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+    const order = await getOrderByTrackTokenHash(hashCustomerSessionToken(token));
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const vendor = await getVendorById(order.vendorId);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ order: publicOrderPayload(order), vendor: vendor ? buildPublicVendorProfile(vendor) : null });
+  });
+
   app.post('/api/public/vendors/:slug/payment-intent', async (req, res) => {
     const vendor = await getVendorBySlug(req.params.slug);
     if (!vendor) {
@@ -5642,9 +5774,17 @@ function configureApp(app: express.Express): void {
       return;
     }
 
+    // Bind the order to the customer's persistent session so it survives
+    // browser restarts ("My Orders"). The draft is persisted inside the
+    // payment intent, carrying the linkage through verification.
+    const { session, token: mintedSessionToken } = await ensureCustomerSession(vendor.id, req, res);
+    draft.customerSessionId = session.id;
+
     try {
       const intent = await createGatewayIntent(vendor, draft);
-      res.status(201).json(intent);
+      // sessionToken is only present when a NEW session was minted — the
+      // client stores it so "My Orders" works even cross-origin.
+      res.status(201).json({ ...intent, sessionToken: mintedSessionToken });
     } catch (err) {
       const e = err as { status?: number; message?: string };
       res
@@ -5676,7 +5816,7 @@ function configureApp(app: express.Express): void {
         res.status(result.status || 400).json({ error: result.error || 'Payment verification failed.' });
         return;
       }
-      res.status(201).json({ order: result.order, bill: result.bill });
+      res.status(201).json({ order: result.order, bill: result.bill, trackingToken: result.trackingToken });
     } catch (err) {
       const e = err as { status?: number; name?: string; message?: string };
       if (e?.name === 'OfferLimitError') {
@@ -5712,8 +5852,14 @@ function configureApp(app: express.Express): void {
       return;
     }
 
+    // Bind the order to the customer's persistent session (created or
+    // recovered via cookie/header) so it can be tracked after the browser
+    // is closed and reopened.
+    const { session, token: mintedSessionToken } = await ensureCustomerSession(vendor.id, req, res);
+    draft.customerSessionId = session.id;
+
     try {
-      const { order, bill } = await finalizePublicOrder({
+      const { order, bill, trackingToken } = await finalizePublicOrder({
         vendor,
         draft,
         paymentStatus: 'unpaid',
@@ -5722,7 +5868,7 @@ function configureApp(app: express.Express): void {
 
       void trackFeatureUsage(vendor.id, 'online_ordering', 'order_placed');
       void trackFeatureUsage(vendor.id, 'order_management', 'order_placed');
-      res.status(201).json({ order, bill });
+      res.status(201).json({ order, bill, trackingToken, sessionToken: mintedSessionToken });
     } catch (err) {
       const e = err as { status?: number; name?: string; message?: string };
       if (e?.name === 'OfferLimitError') {
@@ -5832,6 +5978,15 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Order not found' });
       return;
     }
+    // Same ownership rule as GET /api/public/orders/:id — a different valid
+    // customer session must not rate this order by id.
+    if (order.customerSessionId) {
+      const callerSession = await resolveCustomerSession(order.vendorId, req);
+      if (callerSession && callerSession.id !== order.customerSessionId) {
+        res.status(403).json({ error: 'This order belongs to a different customer session.' });
+        return;
+      }
+    }
     if (order.status !== 'completed') {
       res.status(400).json({ error: 'Ratings are only accepted after the order is completed.' });
       return;
@@ -5887,11 +6042,8 @@ function configureApp(app: express.Express): void {
       [`vendor:${order.vendorId}`, `public:${ratingVendor?.slug || ''}`].filter(Boolean)
     );
 
-    broadcastEvent(
-      { type: 'order:updated', vendorId: order.vendorId, orderId: order.id, payload: updated },
-      [`vendor:${order.vendorId}`, `order:${order.id}`]
-    );
-    res.json({ order: updated });
+    broadcastOrderUpdated(order.vendorId, updated);
+    res.json({ order: publicOrderPayload(updated) });
   });
 
   app.post('/api/public/orders/:orderId/cancel', async (req, res) => {
@@ -5899,6 +6051,15 @@ function configureApp(app: express.Express): void {
     if (!order) {
       res.status(404).json({ error: 'Order not found' });
       return;
+    }
+    // Same ownership rule as GET /api/public/orders/:id — a different valid
+    // customer session must not be able to cancel this order by id.
+    if (order.customerSessionId) {
+      const callerSession = await resolveCustomerSession(order.vendorId, req);
+      if (callerSession && callerSession.id !== order.customerSessionId) {
+        res.status(403).json({ error: 'This order belongs to a different customer session.' });
+        return;
+      }
     }
     if (order.status === 'cancelled' || order.status === 'completed') {
       res.status(400).json({ error: 'This order can no longer be cancelled.' });
@@ -5950,17 +6111,15 @@ function configureApp(app: express.Express): void {
         ...t,
         status: stillOpen.length > 0 ? 'occupied' : 'vacant',
         activeOrderIds: stillOpen.map((o) => o.id),
+        activeSessionId: stillOpen.length > 0 ? t.activeSessionId : undefined,
       }));
       if (updatedTable) {
         broadcastEvent({ type: 'table:updated', vendorId: order.vendorId, payload: updatedTable }, [`vendor:${order.vendorId}`]);
       }
     }
 
-    broadcastEvent(
-      { type: 'order:updated', vendorId: order.vendorId, orderId: order.id, payload: updated },
-      [`vendor:${order.vendorId}`, `order:${order.id}`]
-    );
-    res.json({ order: updated });
+    broadcastOrderUpdated(order.vendorId, updated);
+    res.json({ order: publicOrderPayload(updated) });
   });
 
   app.get('/api/public/orders/:orderId', async (req, res) => {
@@ -5969,10 +6128,20 @@ function configureApp(app: express.Express): void {
       res.status(404).json({ error: 'Order not found' });
       return;
     }
+    // Orders bound to a customer session stay readable through legacy
+    // ?order= links, but a *different* valid customer session must never be
+    // able to view them by id.
+    if (order.customerSessionId) {
+      const callerSession = await resolveCustomerSession(order.vendorId, req);
+      if (callerSession && callerSession.id !== order.customerSessionId) {
+        res.status(403).json({ error: 'This order belongs to a different customer session.' });
+        return;
+      }
+    }
     const vendor = await getVendorById(order.vendorId);
     void trackFeatureUsage(order.vendorId, 'order_tracking', 'viewed');
     res.json({
-      order,
+      order: publicOrderPayload(order),
       vendor: vendor ? buildPublicVendorProfile(vendor) : null,
     });
   });

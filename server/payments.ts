@@ -31,13 +31,13 @@ import {
   addBill,
   addOrder,
   ambientSession,
+  attachOrderToTableSession,
   formatBillNumber,
   formatOrderNumber,
   getTableByNumber,
   listMenuItems,
   nextSequence,
   stripUndefined,
-  updateTable,
   upsertCustomerFromOrder,
   withTransaction,
 } from './store.js';
@@ -88,6 +88,8 @@ export interface ComputedOrderDraft {
   appliedPromoCode?: string;
   /** Hashed customer identity captured at draft time for offer limit checks. */
   offerIdentity?: CustomerIdentity;
+  /** Persistent QR-menu customer session id (server-resolved, never client-supplied). */
+  customerSessionId?: string;
   taxPercentage: number;
   taxAmount: number;
   total: number;
@@ -669,7 +671,7 @@ export interface VerifyGatewayPayload {
 export async function verifyAndFinalizeGatewayPayment(
   vendor: Vendor,
   payload: VerifyGatewayPayload
-): Promise<{ order?: Order; bill?: Bill | null; error?: string; status?: number }> {
+): Promise<{ order?: Order; bill?: Bill | null; trackingToken?: string; error?: string; status?: number }> {
   pruneExpiredIntents();
 
   const intent = (await PaymentIntentModel.findById(payload.intentId).lean()) as StoredPaymentIntent | null;
@@ -816,7 +818,7 @@ export async function verifyAndFinalizeGatewayPayment(
       intentId: intent._id,
     });
 
-    return { order: finalized.order, bill: finalized.bill };
+    return { order: finalized.order, bill: finalized.bill, trackingToken: finalized.trackingToken };
   } catch (err) {
     await revertIntent();
     // If order finalization failed, release the offer reservation so the
@@ -838,12 +840,18 @@ export async function finalizePublicOrder(params: {
   paymentLast4?: string;
   paymentVerifiedAt?: string;
   intentId?: string;
-}): Promise<{ order: Order; bill: Bill | null }> {
+}): Promise<{ order: Order; bill: Bill | null; trackingToken?: string }> {
   const { vendor, draft, paymentStatus, paymentGateway, paymentTransactionId, paymentLast4, paymentVerifiedAt, intentId } =
     params;
 
   const now = new Date().toISOString();
   const year = new Date().getFullYear();
+
+  // Per-order tracking token for secure cross-device recovery. Only the
+  // SHA-256 hash is persisted on the order; the raw token is returned to the
+  // customer once in the checkout response.
+  const trackingToken = `tkt_${crypto.randomBytes(24).toString('base64url')}`;
+  const trackTokenHash = crypto.createHash('sha256').update(trackingToken).digest('hex');
 
   // ---- Atomic write phase: order + optional bill + payment + table + customer ----
   const { order, createdBill, customer, updatedTable } = await withTransaction(async () => {
@@ -877,6 +885,8 @@ export async function finalizePublicOrder(params: {
       paymentTransactionId,
       paymentLast4,
       paymentVerifiedAt,
+      customerSessionId: draft.customerSessionId,
+      trackTokenHash,
       createdAt: now,
       updatedAt: now,
     };
@@ -944,16 +954,17 @@ export async function finalizePublicOrder(params: {
       }
     }
 
-    await addOrder(order);
-
-    let updatedTable: Awaited<ReturnType<typeof updateTable>> = null;
+    // Dining session: a dine-in order on a table joins (or atomically opens)
+    // the table's current occupancy epoch via attachOrderToTableSession —
+    // concurrent orders at a vacant table always converge on one session id.
+    let updatedTable: Awaited<ReturnType<typeof attachOrderToTableSession>>['table'] = null;
     if (draft.tableId && draft.orderType === 'dine_in') {
-      updatedTable = await updateTable(vendor.id, draft.tableId, (t) => ({
-        ...t,
-        status: 'occupied',
-        activeOrderIds: [...t.activeOrderIds, order.id],
-      }));
+      const attach = await attachOrderToTableSession(vendor.id, draft.tableId, order.id);
+      updatedTable = attach.table;
+      order.diningSessionId = attach.diningSessionId ?? updatedTable?.activeSessionId;
     }
+
+    await addOrder(order);
 
     const customer = await upsertCustomerFromOrder(order);
 
@@ -1056,7 +1067,7 @@ export async function finalizePublicOrder(params: {
     });
   }
 
-  return { order, bill: createdBill };
+  return { order, bill: createdBill, trackingToken };
 }
 
 /**
